@@ -61,17 +61,7 @@
     infoDrawer: document.getElementById("infoDrawer"),
     btnOpenContactInfo: document.getElementById("btnOpenContactInfo"),
     btnCloseDrawer: document.getElementById("btnCloseDrawer"),
-    btnHeaderCsv: document.getElementById("btnHeaderCsv"),
-    btnToggleCsvSidebar: document.getElementById("btnToggleCsvSidebar"),
-    btnHeaderMenu: document.getElementById("btnHeaderMenu"),
-    headerDropdown: document.getElementById("headerDropdown"),
-    menuContactInfo: document.getElementById("menuContactInfo"),
-    menuOpenSheet: document.getElementById("menuOpenSheet"),
-    menuDownloadCsv: document.getElementById("menuDownloadCsv"),
-    menuThemeToggle: document.getElementById("menuThemeToggle"),
-    menuResetChat: document.getElementById("menuResetChat"),
     btnThemeToggle: document.getElementById("btnThemeToggle"),
-    btnResetChatSidebar: document.getElementById("btnResetChatSidebar"),
     btnRefreshCsv: document.getElementById("btnRefreshCsv"),
     btnOpenSheetDrawer: document.getElementById("btnOpenSheetDrawer"),
     btnDownloadCsvDrawer: document.getElementById("btnDownloadCsvDrawer"),
@@ -1425,7 +1415,7 @@
         );
       });
 
-      const extra = list.length > 8 ? `\n\n_Mostrando 8 de ${list.length} registros. Você pode ver todos clicando no ícone de calendário no topo._` : "";
+      const extra = list.length > 8 ? `\n\n_Mostrando 8 de ${list.length} registros. Você pode ver todos clicando no nome do restaurante no topo._` : "";
       return (
         `📋 Consultei nossa base *Supabase* ao vivo e encontrei *${list.length} registro(s)* para *"${queryInfo.q}"*:\n\n` +
         lines.join("\n\n") +
@@ -1485,7 +1475,7 @@
     return (
       `📊 Consultei nossa base *Supabase* ao vivo agora _(${snap.synced_at})_:\n\n` +
       abasLines.join("\n") +
-      `\n\nSe quiser consultar uma *data específica*, um *mês* ou o *nome de um grupo*, é só me mandar por aqui — ou abrir a agenda completa clicando no ícone de calendário lá em cima! 😊`
+      `\n\nSe quiser consultar uma *data específica*, um *mês* ou o *nome de um grupo*, é só me mandar por aqui — ou abrir a agenda completa clicando no nome do restaurante no topo! 😊`
     );
   }
 
@@ -2260,8 +2250,6 @@
 
   el.btnOpenContactInfo.addEventListener("click", () => toggleDrawer(true));
   el.btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
-  el.btnHeaderCsv.addEventListener("click", () => toggleDrawer());
-  el.btnToggleCsvSidebar.addEventListener("click", () => toggleDrawer());
   el.btnRefreshCsv.addEventListener("click", () => refreshCsvDrawer());
 
   if (el.sheetSearchInput) {
@@ -2295,32 +2283,6 @@
     });
   }
 
-  el.btnHeaderMenu.addEventListener("click", (e) => {
-    e.stopPropagation();
-    el.headerDropdown.hidden = !el.headerDropdown.hidden;
-  });
-
-  document.addEventListener("click", () => {
-    el.headerDropdown.hidden = true;
-  });
-
-  el.menuContactInfo.addEventListener("click", () => {
-    el.headerDropdown.hidden = true;
-    toggleDrawer(true);
-  });
-
-  if (el.menuOpenSheet) {
-    el.menuOpenSheet.addEventListener("click", () => {
-      el.headerDropdown.hidden = true;
-      window.open(sbConfig.dashboardUrl || SUPABASE_DEFAULTS.dashboardUrl, "_blank", "noopener,noreferrer");
-    });
-  }
-
-  el.menuDownloadCsv.addEventListener("click", () => {
-    el.headerDropdown.hidden = true;
-    triggerCsvDownload();
-  });
-
   if (el.btnDownloadCsvDrawer) {
     el.btnDownloadCsvDrawer.addEventListener("click", (e) => {
       if (useDirectSupabase || localStorage.getItem(PUBLISHABLE_KEY_STORAGE)) {
@@ -2336,26 +2298,9 @@
     localStorage.setItem("tiole_wa_theme", isDark ? "dark" : "light");
   }
 
-  el.btnThemeToggle.addEventListener("click", toggleTheme);
-  el.menuThemeToggle.addEventListener("click", () => {
-    el.headerDropdown.hidden = true;
-    toggleTheme();
-  });
-
-  async function resetConversation() {
-    state = createInitialState();
-    const rows = el.messagesList.querySelectorAll(".wa-msg-row");
-    rows.forEach((r) => r.remove());
-    hideTypingIndicator();
-    await botSay(buildWelcomeMessage());
-    el.messageInput.focus();
+  if (el.btnThemeToggle) {
+    el.btnThemeToggle.addEventListener("click", toggleTheme);
   }
-
-  el.btnResetChatSidebar.addEventListener("click", resetConversation);
-  el.menuResetChat.addEventListener("click", () => {
-    el.headerDropdown.hidden = true;
-    resetConversation();
-  });
 
   // =========================================================================
   // BOOTSTRAP
