@@ -241,6 +241,17 @@
     return `TL-${pad(now.getDate())}${pad(now.getMonth() + 1)}-${rand}`;
   }
 
+  function pick(list) {
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  function getGreetingByHour() {
+    const h = new Date().getHours();
+    if (h >= 5 && h < 12) return "Bom dia";
+    if (h >= 12 && h < 18) return "Boa tarde";
+    return "Boa noite";
+  }
+
   function showToast(msg) {
     el.waToast.textContent = msg;
     el.waToast.hidden = false;
@@ -336,20 +347,32 @@
   }
 
   async function botSay(messages) {
-    const list = Array.isArray(messages) ? messages : [messages];
-    const MIN_TYPING_MS = 3000;
-    const MAX_TYPING_MS = 6000;
+    const rawList = Array.isArray(messages) ? messages : [messages];
+    const list = [];
+    rawList.forEach((item) => {
+      if (Array.isArray(item)) {
+        item.forEach((sub) => {
+          if (typeof sub === "string" && sub.trim()) list.push(sub.trim());
+        });
+      } else if (typeof item === "string" && item.trim()) {
+        item.split(/\s*\|\|\|\s*/).forEach((part) => {
+          if (part.trim()) list.push(part.trim());
+        });
+      }
+    });
+
     for (let i = 0; i < list.length; i++) {
       const msg = list[i];
-      if (!msg) continue;
       showTypingIndicator("digitando...");
-      const baseByLength = MIN_TYPING_MS + Math.min(2200, msg.length * 6);
-      const jitter = Math.floor(Math.random() * 801);
-      const typingDelay = Math.min(MAX_TYPING_MS, Math.max(MIN_TYPING_MS, baseByLength + jitter));
+      const minMs = i === 0 ? 2200 : 1500;
+      const maxMs = i === 0 ? 4800 : 3200;
+      const baseByLength = minMs + Math.min(2000, msg.length * 9);
+      const jitter = Math.floor(Math.random() * 650);
+      const typingDelay = Math.min(maxMs, Math.max(minMs, baseByLength + jitter));
       await sleep(typingDelay);
       hideTypingIndicator();
       appendMessage("in", msg);
-      if (i < list.length - 1) await sleep(350);
+      if (i < list.length - 1) await sleep(380);
     }
   }
 
@@ -929,16 +952,15 @@
 
   function buildPrivilegedInfoRefusal(info) {
     if (info && info.asksExistingLookup) {
-      return (
-        `Por segurança e privacidade, não consultamos nem informamos dados de reservas já cadastradas ou da nossa agenda interna por este canal. 😊\n\n` +
-        `Para confirmar ou ajustar uma reserva que você já possui, nossa equipe *Comercial* faz esse atendimento diretamente pelo contato cadastrado.\n\n` +
-        `Se quiser solicitar uma *nova reserva para grupo* ou tirar dúvidas sobre o restaurante, é só me falar!`
-      );
+      return [
+        `Por questão de segurança, por aqui a gente não consegue abrir nem passar detalhes de reservas que já estão cadastradas 😊`,
+        `Para confirmar ou ajustar uma reserva que você já tem, o pessoal do nosso *Comercial* fala direto pelo contato que foi cadastrado. Mas se quiser fazer uma reserva nova ou tirar qualquer dúvida do restaurante, pode falar comigo!`
+      ];
     }
-    return (
-      `Por política de privacidade e organização interna, não informamos a quantidade de reservas, ocupação do salão ou dados de outros grupos agendados. 😊\n\n` +
-      `Mas posso verificar a disponibilidade para o *seu* atendimento! Você está planejando uma visita em família ou quer ver disponibilidade para um *grupo/excursão*? Se for grupo, é só me informar a *data*, o *horário previsto de chegada* (até 15h20) e a *quantidade de pessoas*.`
-    );
+    return [
+      `Por privacidade, a gente não passa número de reservas, lotação nem dados de outros grupos agendados por aqui 😊`,
+      `Mas posso olhar certinho pra *vocês*! Você vem com a família ou tá organizando um grupo/excursão? Se for grupo, me fala a data, o horário que pretendem chegar e quantas pessoas são que eu já confiro.`
+    ];
   }
 
   // =========================================================================
@@ -957,6 +979,14 @@
         /\b(mais\s*cortesia|cortesia\s*extra|desconto\s*especial|abaixar|melhorar\s*o\s*valor|condicao\s*especial|parceria\s*especial|acima\s*do\s*teto)\b/.test(n),
       asksPrices: /\b(preco|precos|valor|valores|tabela|tarifa|quanto custa|quanto e|orcamento|cotacao)\b/.test(n),
       asksHoursOrCapacity: /\b(horario|funciona|abre|fecha|ate que horas|capacidade|quantos lugares|tempo|permanencia)\b/.test(n),
+      asksFoodOrMenu: /\b(cardapio|comida|prato|pratos|o que tem|o que servem|serve o que|mineira|churrasco|carne|salada|vegetariano|vegano|self service|buffet|fogao a lenha)\b/.test(n),
+      asksLocation: /\b(endereco|onde fica|localizacao|como chegar|bairro|rua|perto de|capivari|centro)\b/.test(n),
+      asksParking: /\b(estacionamento|estacionar|parar onibus|vaga de onibus|vaga para onibus|cabe onibus)\b/.test(n),
+      asksPaymentMethods: /\b(pix|cartao|credito|debito|dinheiro|formas? de pagamento|aceita)\b/.test(n),
+      asksPet: /\b(pet|pets|cachorro|cao|gato|animal|animais)\b/.test(n),
+      asksContactPhone: /\b(telefone|numero|ligar|contato|whatsapp)\b/.test(n),
+      isGreetingOnly: /^(oi+|ola+|opa|e ai|eai|bom dia|boa tarde|boa noite|tudo bem|td bem|td certo|tudo certo|ola tudo bem|oi tudo bem)[\s!?,😊]*$/i.test(n),
+      isThanksOrBye: /\b(obrigad[oa]|valeu|brigad[oa]|agradec|muito bem atendid|tchau|ate logo|ate mais|ate breve|bom trabalho|otimo dia|boa semana)\b/.test(n) && !/\b(mas|porem|quero|preciso|reserva|grupo|data|dia|horario)\b/.test(n),
       mentionsCityTour: /\b(city\s*tour|passeio|teleferico|horto|capivari|trem|maria fumaca|horario marcado|roteiro)\b/.test(n),
       asksAvailability: /\b(disponib|vaga|vagas|livre|livres|tem vaga|tem horario|quais horarios|quais datas|conseguem atender)\b/.test(n),
       mentions2027: /\b2027\b/.test(n),
@@ -966,73 +996,140 @@
   }
 
   // =========================================================================
-  // MESSAGE BUILDERS (ZERO PRIVILEGED / INTERNAL DATA EXPOSED TO CLIENTS)
+  // MESSAGE BUILDERS (WARM, NATURAL WHATSAPP HUMAN STYLE)
   // =========================================================================
   function buildMarmitaRedirect() {
-    return (
-      `Para pedidos e informações sobre *marmitas*, por favor entre em contato diretamente pelos nossos canais:\n\n` +
-      `• *Telefone:* (12) 3663-1355\n` +
-      `• *WhatsApp:* (12) 99792-6587\n\n` +
-      `Nossa equipe vai te atender rapidinho por lá! 😊 Se precisar de algo sobre o salão ou reserva de grupo, pode continuar por aqui.`
-    );
+    return [
+      `Para *marmitas*, a gente atende direto por outro canal pra conseguir te responder mais rápido 😊`,
+      `É só chamar no telefone *(12) 3663-1355* ou no WhatsApp *(12) 99792-6587* que o pessoal te ajuda na hora!`
+    ];
   }
 
   function buildWelcomeMessage() {
-    return (
-      `Olá! Tudo bem? Seja muito bem-vindo(a) ao *Restaurante Rancho do Tio Lé*, aqui em Campos do Jordão! 😊\n\n` +
-      `Como posso te ajudar hoje? Você está planejando uma visita em família ou seria uma reserva para grupo ou excursão?`
-    );
+    const greet = getGreetingByHour();
+    return [
+      `Oi, ${greet.toLowerCase()}! Tudo bem por aí? 😊`,
+      `Aqui é do *Rancho do Tio Lé*, em Campos do Jordão. Como posso te ajudar hoje?`
+    ];
+  }
+
+  function buildGeneralFaqReply(flags, n) {
+    if (flags.isThanksOrBye) {
+      return [pick([
+        `Imagina, eu que agradeço! 😊 Qualquer coisa é só dar um oi por aqui. Até breve no Rancho do Tio Lé!`,
+        `Por nada! Se surgir mais alguma dúvida, pode chamar aqui sem cerimônia. Um abraço e até logo! 😊`,
+        `Disponha sempre! Vai ser um prazer receber vocês aqui em Campos do Jordão 😊`
+      ])];
+    }
+
+    if (flags.isGreetingOnly) {
+      const greet = getGreetingByHour();
+      return [pick([
+        `${greet}! Tudo ótimo por aqui, obrigado por perguntar 😊 Me conta, como posso te ajudar hoje?`,
+        `Oi! Tudo certinho por aqui, e com você? 😊 Tá planejando vir almoçar com a gente em Campos do Jordão?`,
+        `Olá, tudo ótimo! 😊 Me fala o que você precisa que eu já te ajudo por aqui.`
+      ])];
+    }
+
+    if (flags.asksFoodOrMenu && !flags.asksPrices) {
+      return [
+        `Aqui no *Rancho do Tio Lé* a gente trabalha com *buffet à vontade feito no fogão à lenha*, aquela comida caseira quentinha bem tradicional de Campos do Jordão! 😋`,
+        `Tem bastante variedade de pratos quentes e saladas, e bebidas e sobremesas ficam à parte (*sobremesas a R$ 69,90/kg*). Vocês estão pensando em vir em família ou com algum grupo?`
+      ];
+    }
+
+    if (flags.asksLocation) {
+      return [
+        `Ficamos aqui em *Campos do Jordão (SP)*! Se precisar de alguma referência certinha pra chegar com carro ou ônibus, pode ligar no *(12) 3663-1355* ou mandar um alô no *(12) 99792-6587*.`,
+        `Você tá planejando vir passear em família ou trazendo um grupo? 😊`
+      ];
+    }
+
+    if (flags.asksParking) {
+      return [
+        `Recebemos ônibus e vans de excursão todo dia por aqui! Para grupos, a gente sempre combina antes se o veículo vai precisar de *reembarque* aqui na porta logo depois do almoço ou se o grupo vem a pé/de trenzinho.`,
+        `Vocês estão organizando alguma excursão ou visita em família? 😊`
+      ];
+    }
+
+    if (flags.asksPet) {
+      return [
+        `Para confirmar direitinho como está o espaço para pets no dia da sua visita, dá uma ligadinha pra gente no *(12) 3663-1355* ou chama no *(12) 99792-6587* que o pessoal do salão te orienta na hora! 😊`
+      ];
+    }
+
+    if (flags.asksContactPhone && !flags.asksPrices && !flags.asksAvailability) {
+      return [
+        `Nosso telefone é *(12) 3663-1355* e também atendemos no WhatsApp *(12) 99792-6587*. Mas se quiser ver reserva para grupo ou tirar dúvidas sobre o restaurante, pode falar comigo por aqui mesmo! 😊`
+      ];
+    }
+
+    if (flags.asksDrinksOrDessert && !flags.asksPrices) {
+      return [
+        `As *bebidas e sobremesas* são cobradas à parte do buffet — as sobremesas saem a *R$ 69,90/kg* 😊 Posso te ajudar com mais alguma dúvida?`
+      ];
+    }
+
+    if (flags.asksChildren && !flags.asksPrices) {
+      return [
+        `As *crianças* pagam no quilo: *R$ 99,90/kg* (*R$ 9,99 a cada 100g*) 😊 Você tá vendo para uma visita em família ou para algum grupo?`
+      ];
+    }
+
+    if (flags.asksHoursOrCapacity && !flags.asksPrices && !flags.asksAvailability) {
+      return [
+        `A gente serve o buffet no fogão à lenha e encerra às *15h30* (para grupos de excursão, o último horário de chegada é *15h20*). Entre *12h e 14h* costuma ser o horário de maior movimento 😊`,
+        `Você vem em família ou tá planejando para um grupo?`
+      ];
+    }
+
+    if (flags.asksPaymentMethods && !flags.asksPrices) {
+      return [
+        `Aceitamos os principais meios de pagamento no caixa (Pix, cartão e dinheiro) 😊 Se for para *grupo ou excursão*, a gente ainda tem condição especial para pagamento único ou individual — você vem com família ou com grupo?`
+      ];
+    }
+
+    return null;
   }
 
   function buildAvulsoInfo() {
-    return (
-      `Que alegria receber vocês por aqui! 😊\n\n` +
-      `Para *clientes avulsos e famílias pequenas*, funcionamos com atendimento normal no salão, sem necessidade de tarifa fechada de excursão:\n\n` +
-      `• *Serviço:* Buffet à vontade no fogão à lenha\n` +
-      `• *Horário de atendimento:* encerramos às *15h30*\n` +
-      `• *Crianças:* pagam no quilo (*R$ 99,90/kg* — R$ 9,99 a cada 100g)\n` +
-      `• *Bebidas e sobremesas:* cobradas à parte (sobremesas a *R$ 69,90/kg*)\n\n` +
-      `Uma dica carinhosa: entre *12h00 e 14h00* (especialmente sábados, domingos e feriados) é o nosso horário de maior movimento. Chegando um pouquinho antes ou depois das 14h, costuma ser mais tranquilo.\n\n` +
-      `Ficou com alguma dúvida sobre o restaurante, ou na verdade seria para um grupo/excursão?`
-    );
+    return [
+      `Que legal! Vai ser um prazer receber vocês aqui 😊 Para família e visitas avulsas não precisa de reserva fechada de grupo — é só chegar direto no salão pro nosso *buffet à vontade no fogão à lenha* (a gente encerra às *15h30*).`,
+      `Só pra você já ir sabendo: *crianças* pagam no quilo (*R$ 99,90/kg* — R$ 9,99 cada 100g) e bebidas e sobremesas são à parte (*sobremesas R$ 69,90/kg*). Ah, uma dica: das *12h às 14h* costuma encher mais, então chegando antes ou depois das 14h é bem mais tranquilo!`
+    ];
   }
 
   function buildGroupPricingTable(is2027 = false) {
     if (is2027) {
-      return (
-        `Para datas a partir de *01/01/2027*, a nossa tabela tarifária está em atualização e os valores estão sujeitos a reajuste — por isso não podemos garantir as tarifas de 2026 para 2027.\n\n` +
-        `Mesmo assim, já posso coletar todos os dados do seu grupo, verificar a disponibilidade para vocês e encaminhar para o nosso time comercial te enviar a cotação vigente de 2027! 🤝`
-      );
+      return [
+        `Como é para *2027*, a nossa tabela ainda vai passar por atualização, então ainda não consigo te garantir os valores de 2026.`,
+        `Mas já posso anotar tudo do seu grupo e ver a agenda aqui, pra nossa equipe comercial te mandar o orçamento certinho de 2027! 😊`
+      ];
     }
-    return (
-      `Perfeito! Aqui estão as condições do nosso *Almoço para Grupos* (Buffet à vontade no fogão à lenha — vigência 2026):\n\n` +
-      `• *Pagamento Único:* *R$ 64,00 por adulto* _(válido exclusivamente quando o responsável, guia ou agência reúne o valor e faz um único acerto pelo grupo inteiro — não é permitido misturar modalidades)_\n` +
-      `• *Pagamento Individual:* *R$ 68,00 por adulto* _(cada passageiro paga direto no caixa com cartãozinho individual)_\n` +
-      `• *Crianças:* pagam no quilo — *R$ 99,90/kg* *(R$ 9,99 a cada 100g)* _(não entram na tarifa adulta nem na contagem de cortesias)_\n` +
-      `• *Bebidas e sobremesas:* cobradas à parte *(sobremesas: R$ 69,90/kg)*\n` +
-      `• *Cortesias:* *1 cortesia a cada 10 adultos pagantes*, com teto máximo de *3 cortesias por grupo* _(guia, motorista, coordenador)_\n` +
-      `• *Horário limite para chegada de grupos:* até *15h20* _(encerramos às 15h30)_`
-    );
+    return [
+      `Show! Pro nosso *almoço buffet no fogão à lenha para grupos* (2026), funciona assim:\n\n• *R$ 64 por adulto* no *pagamento único* (quando o responsável/agência fecha tudo numa conta só — nesse caso não dá pra misturar com pagamentos separados)\n• *R$ 68 por adulto* se cada pessoa preferir pagar *individualmente no caixa*\n• *Crianças* pagam no quilo (*R$ 99,90/kg* — R$ 9,99/100g)\n• *Bebidas e sobremesas* são à parte (*sobremesas R$ 69,90/kg*)`,
+      `A gente também dá *1 cortesia a cada 10 adultos pagantes* (máximo de 3 por grupo, pra guia/motorista) e recebe grupos até *15h20* (fechamos às 15h30) 😊`
+    ];
   }
 
   function buildAvailabilityFeedback(avail) {
-    if (!avail || !avail.ok) return "";
-    const parts = [];
+    if (!avail || !avail.ok) return [];
+    const msgs = [];
     const dataLabel = `*${avail.data}* (${avail.dia_semana})`;
 
     if (avail.ano_2027_ou_posterior) {
-      parts.push(
-        `📅 Anotei a data ${dataLabel}. Como é para *2027*, vale lembrar que a tabela vigente atual é de 2026 e os valores para 2027 estão em atualização — vou coletar seus dados e encaminhar para a equipe comercial te enviar a cotação atualizada.`
+      msgs.push(
+        `Anotei ${dataLabel}! Como é pra *2027*, os valores ainda estão sendo atualizados, mas já consigo ver a agenda e encaminhar pro pessoal do comercial te mandar a cotação certinha 😊`
       );
     }
 
     if (avail.bloqueio_horario_limite) {
       const sugestoes = (avail.horarios_sugeridos || []).slice(-4).map(formatTimeBR).join(", ");
-      parts.push(
-        `⏰ Sobre o horário *${formatTimeBR(avail.horario_solicitado)}*: o último horário permitido para chegada de grupos é *15h20*, pois encerramos o atendimento às *15h30*.\n` +
-        (sugestoes ? `Para ${dataLabel}, temos opções de chegada antes do limite como: *${sugestoes}*. Qual horário ficaria melhor para vocês?` : `Qual horário até *15h20* ficaria melhor para o grupo?`)
+      msgs.push(
+        `Sobre o horário das *${formatTimeBR(avail.horario_solicitado)}*: a gente fecha às *15h30*, então o último horário pra chegada de grupos é *15h20*. ` +
+        (sugestoes ? `Pra ${dataLabel} temos horários antes disso como *${sugestoes}* — algum desses fica bom pra vocês?` : `Qual horário até *15h20* funcionaria melhor pro grupo?`)
       );
-      return parts.join("\n\n");
+      return msgs;
     }
 
     if (avail.nivel === "lotado" || avail.nivel === "contencao_pico") {
@@ -1042,37 +1139,36 @@
       ).map(formatTimeBR);
 
       if (avail.nivel === "contencao_pico") {
-        parts.push(
-          `⚠️ Dei uma olhadinha na nossa agenda para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*.\n` +
-          `Esse horário fica na nossa *faixa de maior movimento (12h00 às 14h00)* e já está bastante concorrido no salão. Por isso, *não consigo garantir vaga* nesse horário agora.`
+        msgs.push(
+          `Dei uma olhadinha aqui pra ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* — esse horário cai bem no nosso pico (*12h às 14h*) e já tá bem concorrido, então não consigo te garantir vaga agora.`
         );
       } else {
-        parts.push(
-          `⚠️ Dei uma olhadinha na nossa agenda para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, infelizmente, não temos mais disponibilidade para receber o grupo nesse horário.`
+        msgs.push(
+          `Dei uma olhadinha aqui pra ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, poxa, nesse horário a gente já não tem mais vaga pro grupo.`
         );
       }
 
       if (altList.length > 0) {
-        parts.push(
-          `Para receber vocês com mais tranquilidade, temos horários disponíveis como: *${altList.join(", ")}*.\n` +
-          `Você gostaria de ajustar para um desses horários, ou prefere que eu encaminhe a solicitação no horário atual apenas para análise de encaixe do nosso time Comercial e de Salão (sem garantia prévia)?`
+        msgs.push(
+          `Mas pra receber vocês com calma, temos horários mais tranquilos como *${altList.join(", ")}*! Algum desses encaixa no roteiro de vocês, ou prefere que eu deixe anotado no horário original só pro pessoal do salão tentar um encaixe (sem garantia)?`
         );
       } else {
-        parts.push(
-          `Você teria alguma outra data ou horário alternativo para eu verificar para o seu grupo?`
-        );
+        msgs.push(`Vocês teriam alguma outra data ou horário alternativo pra eu dar uma olhada?`);
       }
-      return parts.join("\n\n");
+      return msgs;
     }
 
     if (avail.horario_solicitado) {
       if (avail.faixa_pico) {
-        parts.push(
-          `Dei uma olhadinha aqui para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, a princípio, conseguimos analisar o atendimento do seu grupo! Como fica na nossa *faixa de maior movimento (12h00–14h00)*${avail.fim_de_semana ? " em fim de semana" : ""}, a confirmação definitiva fica sempre com o nosso time Comercial e de Salão.`
+        msgs.push(
+          `Olhei aqui pra ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e a princípio dá pra analisar o encaixe sim! Como fica no horário de pico (*12h–14h*)${avail.fim_de_semana ? " de fim de semana" : ""}, a confirmação final fica sempre com nossa equipe do comercial e do salão.`
         );
       } else {
-        parts.push(
-          `Ótima notícia! Dei uma olhadinha aqui para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e temos disponibilidade preliminar para receber o seu grupo! 😊 _(A confirmação definitiva é sempre feita pelo nosso time Comercial e de Salão.)_`
+        msgs.push(
+          pick([
+            `Boa notícia! Olhei aqui pra ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e tá tranquilo pra receber vocês 😊 _(só lembrando que a confirmação final vem do nosso comercial e salão)_`,
+            `Dei uma olhada aqui e pra ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* temos disponibilidade sim! 😊 _(sujeito só à confirmação final da nossa equipe)_`
+          ])
         );
       }
     } else {
@@ -1080,17 +1176,17 @@
       const todos = (avail.horarios_sugeridos || []).map(formatTimeBR);
       const opcoes = foraPico.length > 0 ? foraPico : todos;
       if (opcoes.length > 0) {
-        parts.push(
-          `Dei uma olhadinha aqui para ${dataLabel}! Temos opções com melhor fluidez no salão como: *${opcoes.join(", ")}* _(lembrando que o último horário de chegada é *15h20* e o período mais movimentado costuma ser entre 12h00 e 14h00)_.`
+        msgs.push(
+          `Dei uma olhada aqui pra ${dataLabel}! Os horários mais tranquilos no salão estão em *${opcoes.join(", ")}* _(a gente recebe grupos até 15h20 e o pico costuma ser entre 12h e 14h)_.`
         );
       } else {
-        parts.push(
-          `Dei uma olhadinha aqui para ${dataLabel} e a agenda está bem concorrida para o porte do grupo. Qual horário vocês tinham em mente, ou teriam uma data alternativa para eu verificar?`
+        msgs.push(
+          `Dei uma olhada pra ${dataLabel} e esse dia tá bem corrido pro tamanho do grupo. Qual horário vocês tinham em mente, ou tem outra data possível?`
         );
       }
     }
 
-    return parts.join("\n\n");
+    return msgs;
   }
 
   function getMissingChecklistItems() {
@@ -1099,25 +1195,25 @@
     const isBreakfastOrCombo = b.servico === "Café da Manhã" || b.servico === "Café + Almoço";
     const missing = [];
 
-    if (!b.data_evento) missing.push({ key: "data_evento", label: "*Data desejada* (DD/MM/AAAA)" });
+    if (!b.data_evento) missing.push({ key: "data_evento", label: "*Data desejada*" });
     if (!b.horario_chegada) missing.push({ key: "horario_chegada", label: "*Horário previsto de chegada* (até 15h20)" });
-    if (!b.servico) missing.push({ key: "servico", label: "*Serviço* (Almoço, Café da Manhã ou Café + Almoço)" });
+    if (!b.servico) missing.push({ key: "servico", label: "*Serviço* (Almoço, Café da Manhã ou Combo)" });
     if (b.adultos === null) missing.push({ key: "pessoas", label: "*Quantidade de adultos pagantes*" });
-    if (b.criancas === null) missing.push({ key: "criancas", label: "*Quantidade de crianças* (se não houver, pode responder 0)" });
-    if (!b.reembarque) missing.push({ key: "reembarque", label: "*Reembarque* (se o ônibus/van vai reembarcar na porta após o almoço)" });
+    if (b.criancas === null) missing.push({ key: "criancas", label: "*Quantidade de crianças*" });
+    if (!b.reembarque) missing.push({ key: "reembarque", label: "*Reembarque*" });
     if (!is2027 && !isBreakfastOrCombo && !b.forma_pagamento) {
-      missing.push({ key: "forma_pagamento", label: "*Forma de pagamento* (Pagamento Único R$ 64,00 ou Pagamento Individual R$ 68,00)" });
+      missing.push({ key: "forma_pagamento", label: "*Forma de pagamento*" });
     }
     if (!b.nome_responsavel || !b.empresa_agencia) {
       if (!b.nome_responsavel && !b.empresa_agencia) {
-        missing.push({ key: "responsavel_agencia", label: "*Nome do responsável* e *nome da agência/empresa/grupo*" });
+        missing.push({ key: "responsavel_agencia", label: "*Nome do responsável* e *agência/grupo*" });
       } else if (!b.nome_responsavel) {
         missing.push({ key: "nome_responsavel", label: "*Nome do responsável*" });
       } else {
-        missing.push({ key: "agencia", label: "*Nome da agência, empresa ou excursão*" });
+        missing.push({ key: "agencia", label: "*Nome da agência ou grupo*" });
       }
     }
-    if (!b.telefone_contato) missing.push({ key: "telefone_contato", label: "*Telefone / WhatsApp de contato*" });
+    if (!b.telefone_contato) missing.push({ key: "telefone_contato", label: "*Telefone/WhatsApp*" });
 
     return missing;
   }
@@ -1129,17 +1225,23 @@
     if (missing.length === 1) {
       const m = missing[0];
       const singlePrompts = {
-        data_evento: "Para qual *data* vocês estão planejando vir nos visitar?",
-        horario_chegada: "E qual seria o *horário previsto de chegada* de vocês? _(Nosso último horário para chegada de grupos é às 15h20.)_",
-        servico: "Vocês estão pensando no nosso *almoço buffet no fogão à lenha*, ou seria *café da manhã* ou *combo (café + almoço)*?",
-        pessoas: "Quantos *adultos pagantes* vêm no grupo?",
-        criancas: "Vai ter *crianças* no grupo também? Se sim, quantas mais ou menos?",
-        reembarque: "O ônibus ou van vai precisar de *reembarque* aqui no restaurante logo após o almoço (ou vocês vêm a pé / de trenzinho / sem reembarque)?",
-        forma_pagamento: "Como vocês preferem fazer o acerto do grupo? O responsável reúne tudo em um *pagamento único* (*R$ 64,00* por adulto) ou cada passageiro prefere acertar *individualmente no caixa* (*R$ 68,00* por adulto)?",
-        responsavel_agencia: "Qual o seu *nome* e o nome da *agência, empresa ou grupo* para eu deixar registrado?",
-        nome_responsavel: "Qual o *nome do responsável* pela reserva?",
-        agencia: "E qual o nome da *agência, empresa ou excursão*?",
-        telefone_contato: "Pra fechar, qual o *telefone ou WhatsApp* para a nossa equipe confirmar tudo com você?"
+        data_evento: pick([
+          "Pra qual *data* vocês estão pensando em vir?",
+          "Me fala qual *dia* vocês estão planejando passar por aqui 😊"
+        ]),
+        horario_chegada: pick([
+          "E que *horas* mais ou menos vocês pretendem chegar? _(recebemos grupos até 15h20)_",
+          "Qual *horário de chegada* ficaria melhor pro grupo? _(lembrando que o limite é 15h20)_"
+        ]),
+        servico: "Vocês querem o nosso *almoço buffet no fogão à lenha*, ou seria *café da manhã* ou *combo*?",
+        pessoas: "Mais ou menos quantos *adultos pagantes* vêm no grupo?",
+        criancas: "Vai ter *crianças* no grupo também? Se não tiver, pode mandar um 0 mesmo 😊",
+        reembarque: "O ônibus ou van vai precisar de *reembarque* aqui na porta logo após o almoço, ou o pessoal vem a pé/sem reembarque?",
+        forma_pagamento: "Como fica melhor pra vocês acertarem: tudo junto num *pagamento único* (*R$ 64*/adulto) ou cada um pagando *no caixa* (*R$ 68*/adulto)?",
+        responsavel_agencia: "Me passa seu *nome* e o nome da *agência ou grupo* pra eu deixar anotado aqui?",
+        nome_responsavel: "Qual o *seu nome* pra eu colocar como responsável?",
+        agencia: "E qual o nome da *agência, empresa ou grupo*?",
+        telefone_contato: "Pra fechar, qual o melhor *WhatsApp/telefone* pra nossa equipe confirmar tudo com você?"
       };
       return singlePrompts[m.key] || `Pode me passar ${m.label.toLowerCase()}?`;
     }
@@ -1148,40 +1250,43 @@
     const has = (k) => keys.includes(k);
 
     if (has("data_evento") && has("horario_chegada") && has("pessoas")) {
-      return "Para eu já verificar a disponibilidade para vocês, me conta para qual *data* e *horário* estão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊";
+      return pick([
+        "Pra eu já dar uma olhada na agenda aqui, pra qual *data* e *horário* vocês tão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊",
+        "Me conta qual *data*, que *horas* pretendem chegar e mais ou menos quantas *pessoas* vêm no grupo que eu já vejo pra vocês!"
+      ]);
     }
     if (has("data_evento") && has("horario_chegada")) {
-      return "Para qual *data* e *horário* vocês estão planejando a chegada do grupo? _(Lembrando que recebemos grupos até às 15h20.)_";
+      return "Qual *data* e *horário* ficariam bons pro grupo chegar? _(até 15h20)_";
     }
     if (has("pessoas") && has("criancas")) {
-      return "Quantos *adultos pagantes* estão previstos no grupo? E vai ter *crianças* também?";
+      return "Quantos *adultos pagantes* vêm mais ou menos? E vai ter *crianças* também?";
     }
     if (has("reembarque") && has("forma_pagamento")) {
-      return "Me confirma duas coisinhas: o veículo vai precisar de *reembarque* aqui após o almoço (Sim ou Não)? E vocês preferem *pagamento único* (*R$ 64,00*/adulto) ou *individual no caixa* (*R$ 68,00*/adulto)?";
+      return "Só pra eu deixar certinho: o ônibus/van vai precisar de *reembarque* aqui na porta depois do almoço (Sim ou Não)? E vocês preferem *pagamento único* (*R$ 64*) ou *individual no caixa* (*R$ 68*)?";
     }
     if (has("forma_pagamento") && has("criancas")) {
-      return "Me conta só se haverá *crianças* no grupo e se vocês preferem fazer o acerto no *pagamento único* (*R$ 64,00*/adulto) ou *individual no caixa* (*R$ 68,00*/adulto).";
+      return "Vai ter *crianças* no grupo também? E vocês preferem fazer o acerto *único* (*R$ 64*/adulto) ou *individual no caixa* (*R$ 68*/adulto)?";
     }
     if ((has("responsavel_agencia") || has("nome_responsavel") || has("agencia")) && has("telefone_contato")) {
-      return "Para eu deixar tudo certinho e passar para a nossa equipe comercial, me informa o *nome do responsável*, o nome da *agência ou grupo* e um *telefone/WhatsApp* para contato, por favor? 😊";
+      return "Pra eu encaminhar certinho pro nosso comercial, me passa seu *nome*, o nome da *agência/grupo* e um *WhatsApp* de contato? 😊";
     }
 
     const friendlyNames = {
-      data_evento: "a *data* desejada",
-      horario_chegada: "o *horário previsto de chegada* (até 15h20)",
-      servico: "qual *serviço* vocês desejam (almoço, café da manhã ou combo)",
+      data_evento: "a *data*",
+      horario_chegada: "o *horário de chegada* (até 15h20)",
+      servico: "se seria *almoço, café da manhã ou combo*",
       pessoas: "quantos *adultos pagantes* vêm",
-      criancas: "se haverá *crianças* no grupo",
-      reembarque: "se o veículo vai precisar de *reembarque* após o almoço (Sim/Não)",
-      forma_pagamento: "se preferem *pagamento único* (R$ 64,00) ou *individual* (R$ 68,00)",
-      responsavel_agencia: "o *nome do responsável* e da *agência/grupo*",
+      criancas: "se haverá *crianças*",
+      reembarque: "se o veículo vai precisar de *reembarque* aqui após o almoço (Sim/Não)",
+      forma_pagamento: "se preferem *pagamento único* (R$ 64) ou *individual* (R$ 68)",
+      responsavel_agencia: "seu *nome* e o da *agência/grupo*",
       nome_responsavel: "o *nome do responsável*",
       agencia: "o nome da *agência ou grupo*",
-      telefone_contato: "um *telefone/WhatsApp* para contato"
+      telefone_contato: "um *WhatsApp/telefone* pra contato"
     };
 
     const parts = keys.slice(0, 2).map((k) => friendlyNames[k] || k);
-    return `Só para eu ir organizando tudo por aqui, pode me dizer ${parts.join(" e ")}?`;
+    return `Me fala só ${parts.join(" e ")} pra eu ir montando tudo certinho aqui 😊`;
   }
 
   function buildConfirmationSummary() {
@@ -1196,44 +1301,38 @@
 
     if (is2027) {
       pagamentoDisplay = "Tabela 2027 em atualização";
-      valorDisplay = "Sob cotação 2027 (equipe comercial)";
+      valorDisplay = "Orçamento 2027 com o comercial";
     } else if (isBreakfastOrCombo) {
-      pagamentoDisplay = "A validar com equipe comercial";
-      valorDisplay = "Sob validação comercial";
+      pagamentoDisplay = "A combinar com o comercial";
+      valorDisplay = "Sob consulta comercial";
     } else if (b.forma_pagamento && b.forma_pagamento.includes("64")) {
-      valorDisplay = `${formatBRL((b.adultos || 0) * RULES.PRICE_UNIQUE)} (${b.adultos} adultos × R$ 64,00)`;
+      valorDisplay = `${formatBRL((b.adultos || 0) * RULES.PRICE_UNIQUE)} (${b.adultos} × R$ 64)`;
     } else {
-      valorDisplay = `${formatBRL((b.adultos || 0) * RULES.PRICE_INDIVIDUAL)} (${b.adultos} adultos × R$ 68,00)`;
+      valorDisplay = `${formatBRL((b.adultos || 0) * RULES.PRICE_INDIVIDUAL)} (${b.adultos} × R$ 68)`;
     }
 
-    const reembText = b.reembarque === "S" ? "Sim (validar vaga com o Salão)" : b.reembarque === "N" ? "Não" : "A confirmar";
-    const obsText = b.observacoes.length > 0 ? `\n• *Observações:* ${b.observacoes.join(" | ")}` : "";
+    const reembText = b.reembarque === "S" ? "Sim" : b.reembarque === "N" ? "Não" : "A confirmar";
+    const obsText = b.observacoes.length > 0 ? `\n• *Obs.:* ${b.observacoes.join(" | ")}` : "";
     const extraNotes = [];
     if (b.peakHoldRequested) {
-      extraNotes.push("_Atenção: solicitação em faixa de maior movimento — sujeita à análise de encaixe sem garantia prévia._");
+      extraNotes.push("_Obs.: como é no horário de pico, vai para tentativa de encaixe sem garantia prévia._");
     }
     if (b.hasException) {
-      extraNotes.push("_Pedidos fora da política padrão (cortesias acima do teto ou condições especiais) serão submetidos à aprovação da gestão._");
+      extraNotes.push("_Os pedidos especiais ficam sujeitos à aprovação da gerência._");
     }
 
     return (
-      `Perfeito! Confira se os dados da sua solicitação estão certinhos:\n\n` +
-      `• *Responsável:* ${b.nome_responsavel}\n` +
-      `• *Agência / Grupo:* ${b.empresa_agencia}\n` +
+      `Anotei tudo aqui! Dá uma conferida se ficou certinho:\n\n` +
+      `• *Responsável:* ${b.nome_responsavel} (${b.empresa_agencia})\n` +
       `• *Contato:* ${b.telefone_contato}\n` +
-      `• *Data:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""}\n` +
-      `• *Horário previsto:* ${formatTimeBR(b.horario_chegada)}\n` +
+      `• *Data e horário:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} às *${formatTimeBR(b.horario_chegada)}*\n` +
       `• *Serviço:* ${b.servico}\n` +
-      `• *Adultos pagantes:* ${b.adultos}\n` +
-      `• *Crianças (no quilo R$ 99,90/kg):* ${b.criancas}\n` +
-      `• *Cortesias pela regra padrão:* ${cortesias} _(1 a cada 10 adultos pagantes, máximo 3)_\n` +
-      `• *Total de lugares no salão:* ${totalSalao}\n` +
+      `• *Pessoas:* ${b.adultos} adultos pagantes, ${b.criancas} criança(s) e ${cortesias} cortesia(s) _(total: ${totalSalao} lugares)_\n` +
       `• *Reembarque:* ${reembText}\n` +
-      `• *Modalidade:* ${pagamentoDisplay}\n` +
-      `• *Estimativa adultos:* ${valorDisplay} _(bebidas e sobremesas à parte)_` +
+      `• *Acerto:* ${pagamentoDisplay} — *${valorDisplay}* _(bebidas e sobremesas à parte)_` +
       obsText +
       (extraNotes.length ? `\n\n${extraNotes.join("\n")}` : "") +
-      `\n\nPosso registrar essa solicitação e encaminhar para o nosso time *Comercial e de Salão* confirmar em definitivo? 🤝`
+      `\n\nTudo certo? Posso registrar e passar pra nossa equipe confirmar com você? 😊`
     );
   }
 
@@ -1256,7 +1355,7 @@
       // 0. Voice/audio/attachments
       if (flags.asksAudioOrAttachment) {
         replies.push(
-          `Por aqui nosso atendimento funciona *exclusivamente por mensagens de texto digitadas* — não recebemos áudios nem anexos. Pode ficar à vontade para digitar as informações por aqui mesmo que eu já te ajudo! 😊`
+          `Ah, por aqui eu só consigo ler mensagem digitada mesmo (não abre áudio nem foto/arquivo) 😊 Pode mandar por texto que eu já te respondo!`
         );
       }
 
@@ -1266,8 +1365,8 @@
         if (privCheck) {
           const refusal = buildPrivilegedInfoRefusal(privCheck);
           chatHistory.push({ role: "user", text });
-          chatHistory.push({ role: "model", text: refusal });
-          replies.push(refusal);
+          chatHistory.push({ role: "model", text: refusal.join("\n\n") });
+          replies.push(...refusal);
           await botSay(replies);
           state.isProcessing = false;
           return;
@@ -1278,7 +1377,7 @@
       const geminiReply = await apiChatWithGemini(text);
       if (geminiReply) {
         chatHistory.push({ role: "user", text });
-        chatHistory.push({ role: "model", text: geminiReply });
+        chatHistory.push({ role: "model", text: geminiReply.replace(/\s*\|\|\|\s*/g, "\n\n") });
         await botSay([geminiReply]);
         state.isProcessing = false;
         return;
@@ -1286,11 +1385,11 @@
 
       // 0.85. Marmitas — direciona diretamente para telefone/WhatsApp oficial
       if (flags.asksMarmita && state.stage !== "confirm") {
-        const marmitaMsg = buildMarmitaRedirect();
-        replies.push(marmitaMsg);
+        const marmitaMsgs = buildMarmitaRedirect();
+        replies.push(...marmitaMsgs);
         if (state.segment !== "grupo") {
           chatHistory.push({ role: "user", text });
-          chatHistory.push({ role: "model", text: marmitaMsg });
+          chatHistory.push({ role: "model", text: marmitaMsgs.join("\n\n") });
           await botSay(replies);
           state.isProcessing = false;
           return;
@@ -1311,7 +1410,10 @@
           state.booking.telefone_contato = prevPhone;
         } else {
           replies.push(
-            `Se precisar solicitar uma nova reserva de grupo ou tirar qualquer dúvida sobre o restaurante, é só me chamar por aqui! Será um prazer receber vocês no Rancho do Tio Lé. 😊`
+            pick([
+              `Imagina! Qualquer coisa que precisar, seja outra reserva ou dúvida sobre o restaurante, é só chamar por aqui 😊`,
+              `Combinado! Se precisar de mais alguma coisa, tô por aqui. Até breve no Rancho do Tio Lé! 😊`
+            ])
           );
           await botSay(replies);
           state.isProcessing = false;
@@ -1373,10 +1475,8 @@
           const protoCode = (savedRes && savedRes.protocolo) ? savedRes.protocolo : generateProtocolCode();
 
           replies.push(
-            `Prontinho! Já deixei sua solicitação registrada sob o protocolo *${protoCode}* e encaminhei tudo para o nosso time *Comercial e de Salão*. 😊\n\n` +
-            `• *Status atual:* ${status}\n` +
-            `• *Próximo passo:* Nossa equipe vai validar direitinho e entrar em contato pelo *${b.telefone_contato}* para a confirmação definitiva.\n\n` +
-            `Só lembrando para o planejamento de vocês que o tempo médio de permanência no salão é de cerca de *1 hora* (podendo se estender um pouco se houver fila). Qualquer coisa que precisar, é só me chamar por aqui! 🤝`
+            `Prontinho! Já registrei tudo certinho (código *${protoCode}*) e passei pra nossa equipe do Comercial e do Salão 😊`,
+            `Eles vão validar e te dar um retorno no *${b.telefone_contato}* pra confirmar em definitivo. Ah, só lembrando pro roteiro de vocês: o pessoal costuma ficar cerca de *1 horinha* no salão. Qualquer coisa, só me chamar aqui! 🤝`
           );
 
           state.stage = "completed";
@@ -1387,7 +1487,7 @@
           state.stage = "collecting";
           state.expectingField = null;
           replies.push(
-            `Sem problema! O que você gostaria de ajustar nos dados (data, horário, quantidade de pessoas, reembarque, forma de pagamento ou observações)?`
+            `Sem problema nenhum! O que você quer mudar? Pode mandar direto por aqui (data, horário, quantidade de pessoas, pagamento...) 😊`
           );
           await botSay(replies);
           state.isProcessing = false;
@@ -1411,7 +1511,7 @@
         if (explicitAvulso && !explicitGroup && !bigParty) {
           state.segment = "avulso";
           state.stage = "avulso_chat";
-          replies.push(buildAvulsoInfo());
+          replies.push(...buildAvulsoInfo());
           await botSay(replies);
           state.isProcessing = false;
           return;
@@ -1421,13 +1521,28 @@
           state.segment = "grupo";
           state.stage = "collecting";
         } else {
-          if (flags.asksPrices || flags.asksAvailability || flags.asksHoursOrCapacity || /\b(oi|ola|bom dia|boa tarde|boa noite|tudo bem)\b/.test(n)) {
+          // Responde dúvidas gerais e cumprimentos com naturalidade antes de insistir em triagem
+          const faqReply = buildGeneralFaqReply(flags, n);
+          if (faqReply) {
+            replies.push(...faqReply);
+            await botSay(replies);
+            state.isProcessing = false;
+            return;
+          }
+
+          if (flags.asksPrices || flags.asksAvailability) {
             replies.push(
-              `Oi! Tudo ótimo por aqui, e com você? 😊 Antes de eu te passar os valores certinhos, me conta: você vem em uma visita avulsa com a família ou está organizando para um grupo, excursão ou empresa?`
+              pick([
+                `Claro! Pra eu te passar tudo certinho, vocês vêm em família/poucas pessoas ou seria pra um *grupo ou excursão*? 😊`,
+                `Te passo sim! Só me conta antes se é uma visita em família ou se você tá organizando pra um *grupo, agência ou empresa* 😊`
+              ])
             );
           } else {
             replies.push(
-              `Claro, te ajudo sim! 😊 Só me confirma antes se você está vendo para uma visita avulsa em família ou se seria para um grupo, excursão ou agência, para eu te orientar direitinho.`
+              pick([
+                `Me conta um pouquinho mais do que você precisa! 😊 Você tá pensando em vir passear com a família aqui em Campos do Jordão ou quer organizar um *grupo/excursão*?`,
+                `Pode falar! Você tá querendo tirar alguma dúvida sobre o restaurante ou tá planejando vir com a família / com um grupo? 😊`
+              ])
             );
           }
           await botSay(replies);
@@ -1441,15 +1556,15 @@
           state.segment = "grupo";
           state.stage = "collecting";
         } else {
-          if (flags.asksDrinksOrDessert) {
-            replies.push(`*Bebidas e sobremesas* são cobradas à parte do buffet. As sobremesas saem a *R$ 69,90/kg*. 😊`);
-          } else if (flags.asksChildren) {
-            replies.push(`Para *crianças*, a cobrança é no quilo: *R$ 99,90/kg* (*R$ 9,99 a cada 100g*). 😊`);
-          } else if (flags.asksHoursOrCapacity) {
-            replies.push(`Nosso restaurante funciona com *buffet à vontade no fogão à lenha* e encerra o atendimento às *15h30*. A faixa de maior movimento costuma ser entre *12h00 e 14h00*.`);
+          const faqReply = buildGeneralFaqReply(flags, n);
+          if (faqReply) {
+            replies.push(...faqReply);
           } else {
             replies.push(
-              `Para clientes avulsos e famílias pequenas, o atendimento é direto no salão com o nosso *buffet à vontade no fogão à lenha* até as *15h30*. Será um prazer receber vocês em Campos do Jordão! 😊\n\nSe em algum momento quiser cotar para um *grupo ou excursão*, é só me avisar.`
+              pick([
+                `Fica super à vontade! Pra família e visitas avulsas é só chegar direto no salão até as *15h30* pro nosso buffet no fogão à lenha 😊 Se tiver mais alguma dúvida, pode mandar!`,
+                `Qualquer outra dúvida sobre o almoço, horários ou Campos do Jordão, é só me chamar aqui! Vai ser muito bom receber vocês 😊`
+              ])
             );
           }
           await botSay(replies);
@@ -1515,10 +1630,7 @@
 
       if (parsedPay.mixedAttempt) {
         replies.push(
-          `Sobre a forma de pagamento: *não é permitido misturar modalidades* no mesmo grupo (por exemplo, parte pagar antecipado a R$ 64,00 e parte pagar separado no caixa a R$ 68,00).\n\n` +
-          `• A tarifa de *R$ 64,00/adulto* vale *exclusivamente* para *Pagamento Único* (um único acerto pelo grupo inteiro).\n` +
-          `• Se houver pagamentos individuais no caixa, o grupo inteiro entra na tarifa de *Pagamento Individual (R$ 68,00/adulto)*.\n\n` +
-          `Qual das duas opções vocês preferem seguir?`
+          `Sobre o acerto: a gente não consegue misturar os dois formatos no mesmo grupo 😊 O valor de *R$ 64* vale só quando fecha tudo num *pagamento único*; se alguém pagar separado no caixa, o grupo todo entra nos *R$ 68/adulto*. Qual fica melhor pra vocês?`
         );
       } else if (parsedPay.modality) {
         const is2027 = b.data_info && b.data_info.ano_2027_ou_posterior;
@@ -1531,30 +1643,26 @@
           b.observacoes.push(`Pedido de exceção para gestão: "${text.slice(0, 90)}"`);
         }
         replies.push(
-          `Entendo perfeitamente o seu pedido! Pela nossa regra padrão, trabalhamos com *1 cortesia a cada 10 adultos pagantes*, com *teto máximo de 3 cortesias por grupo* (para guia, motorista e coordenador), e não consigo autorizar cortesias acima desse teto ou descontos fora da tabela por aqui.\n\n` +
-          `Mas já deixei sua solicitação anotada para encaminhar à *aprovação da gestão* junto com os dados do grupo. 🤝`
+          `Entendo super! Pela nossa regra, a gente trabalha com *1 cortesia a cada 10 adultos pagantes* (máximo de *3* por grupo), então por aqui eu não consigo aprovar acima disso ou mudar a tabela — mas já deixo anotado certinho pra nossa gerência avaliar junto com o seu pedido! 🤝`
         );
       } else if (flags.asksCourtesy) {
         const exemplo = b.adultos !== null
-          ? `\n\nPara o seu grupo de *${b.adultos} adultos pagantes*, vocês têm direito a *${calcCourtesies(b.adultos)} cortesia(s)* _(crianças não entram nessa contagem)_.`
+          ? ` No seu caso, com *${b.adultos} adultos pagantes*, vocês já têm direito a *${calcCourtesies(b.adultos)} cortesia(s)* 😊`
           : "";
         replies.push(
-          `Nossa política de cortesias funciona assim:\n\n` +
-          `• *1 cortesia a cada 10 adultos pagantes*, com *teto máximo de 3 cortesias por grupo* _(destinadas a guia, motorista ou coordenador)_.\n` +
-          `• Exemplos: 10 a 19 adultos = 1 | 20 a 29 = 2 | 30 ou mais = 3 cortesias (máximo).\n` +
-          `• Crianças pagam no quilo e não entram na base de adultos pagantes.` + exemplo
+          `Funciona assim: a cada *10 adultos pagantes* vocês ganham *1 cortesia*, com máximo de *3 cortesias por grupo* (pra guia, motorista ou coordenador). Crianças pagam no quilo e não entram nessa conta.${exemplo}`
         );
       }
 
       if (flags.asksDrinksOrDessert) {
         replies.push(
-          `*Bebidas e sobremesas* não estão inclusas no buffet e são cobradas à parte. As *sobremesas* saem a *R$ 69,90/kg*. 😊`
+          `As *bebidas e sobremesas* são cobradas à parte — as sobremesas saem a *R$ 69,90/kg* 😊`
         );
       }
 
       if (flags.asksChildren && !flags.asksPrices && parsedCounts.criancas === null) {
         replies.push(
-          `As *crianças* pagam no quilo: *R$ 99,90/kg* (*R$ 9,99 a cada 100g*). Elas não entram na tarifa fechada adulta (R$ 64/R$ 68) e não contam para o cálculo de cortesias.`
+          `*Crianças* pagam no quilo: *R$ 99,90/kg* (*R$ 9,99* cada 100g) — elas não entram na tarifa de adulto nem na contagem de cortesias 😊`
         );
       }
 
@@ -1563,25 +1671,25 @@
           b.observacoes.push("Grupo mencionou passeio/City Tour na sequência");
         }
         replies.push(
-          `Ótimo você avisar sobre o passeio/City Tour! Considere no roteiro que o *tempo médio de permanência no salão é de cerca de 1 hora* (podendo se estender um pouco se houver fila, especialmente entre 12h00 e 14h00).`
+          `Que bom que você avisou do passeio! Considera no roteiro cerca de *1 horinha* de permanência no salão (podendo levar um pouquinho mais se tiver fila entre 12h e 14h) 😊`
         );
       }
 
       if (parsedService === "Café da Manhã" || parsedService === "Café + Almoço") {
         replies.push(
-          `Anotado: *${parsedService}*! Para café da manhã ou combo para grupos, eu vou coletar os dados completos (data, horário, quantidade de pessoas, reembarque e contato) e verificar a *disponibilidade e condição atualizada* junto à nossa equipe comercial antes de confirmar valores ou fechamento. 😊`
+          `Legal, anotei *${parsedService}*! Como café da manhã e combo variam conforme o dia e o grupo, vou pegar os dados com você pra nossa equipe comercial te passar a disponibilidade e o valor certinho 😊`
         );
       }
 
       if (flags.mentions2027 && !parsedDate) {
-        replies.push(buildGroupPricingTable(true));
+        replies.push(...buildGroupPricingTable(true));
         state.sentPricingTable = true;
       }
 
       const is2027Date = parsedDate && /\/(202[7-9]|2030)$/.test(parsedDate);
       if ((!state.sentPricingTable || flags.asksPrices) && !flags.mentions2027) {
         if (parsedService !== "Café da Manhã" && parsedService !== "Café + Almoço") {
-          replies.push(buildGroupPricingTable(Boolean(is2027Date)));
+          replies.push(...buildGroupPricingTable(Boolean(is2027Date)));
           state.sentPricingTable = true;
         }
       }
@@ -1605,8 +1713,8 @@
           if (avail.ano_2027_ou_posterior) b.forma_pagamento = null;
           if (avail.bloqueio_horario_limite || avail.nivel === "lotado") b.horario_chegada = null;
 
-          const availMsg = buildAvailabilityFeedback(avail);
-          if (availMsg) replies.push(availMsg);
+          const availMsgs = buildAvailabilityFeedback(avail);
+          if (availMsgs.length > 0) replies.push(...availMsgs);
 
           if (avail.nivel === "contencao_pico" && !b.peakHoldRequested) {
             state.expectingField = "horario_chegada";
@@ -1643,7 +1751,7 @@
           if (avail && avail.ok) {
             b.availability = avail;
             if ((avail.nivel === "contencao_pico" && !b.peakHoldRequested) || avail.nivel === "lotado") {
-              replies.push(buildAvailabilityFeedback(avail));
+              replies.push(...buildAvailabilityFeedback(avail));
               if (avail.nivel === "lotado") b.horario_chegada = null;
               state.expectingField = "horario_chegada";
               await botSay(replies);
@@ -1747,7 +1855,7 @@
   ensureSupabaseConfig();
 
   const initialWelcome = buildWelcomeMessage();
-  chatHistory.push({ role: "model", text: initialWelcome });
+  chatHistory.push({ role: "model", text: initialWelcome.join("\n\n") });
   botSay(initialWelcome).then(() => {
     el.messageInput.focus();
   });
