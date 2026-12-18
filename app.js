@@ -346,33 +346,111 @@
     if (row) row.remove();
   }
 
+  // Divide automaticamente qualquer mensagem longa em balões curtos naturais de WhatsApp
+  function splitLongWhatsAppMessage(rawText, maxLen = 210) {
+    const clean = String(rawText || "").trim();
+    if (!clean) return [];
+
+    const chunks = [];
+    const explicitParts = clean.split(/\s*\|\|\|\s*/).map((p) => p.trim()).filter(Boolean);
+
+    const flushBySentences = (para) => {
+      if (para.length <= maxLen) {
+        chunks.push(para);
+        return;
+      }
+
+      // Se tiver várias linhas (ex.: lista com •), agrupa linha a linha sem quebrar no meio
+      const lines = para.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length > 1) {
+        let buf = "";
+        for (const line of lines) {
+          if (buf && (buf.length + 1 + line.length) > maxLen) {
+            chunks.push(buf);
+            buf = line;
+          } else {
+            buf = buf ? `${buf}\n${line}` : line;
+          }
+        }
+        if (buf) {
+          if (buf.length <= maxLen) chunks.push(buf);
+          else flushSentenceText(buf);
+        }
+        return;
+      }
+
+      flushSentenceText(para);
+    };
+
+    const flushSentenceText = (textBlock) => {
+      const sentences = textBlock.split(/(?<=[.!?😊🤝😋])\s+/).map((s) => s.trim()).filter(Boolean);
+      let buf = "";
+      for (const sent of sentences) {
+        if (sent.length > maxLen) {
+          if (buf) {
+            chunks.push(buf);
+            buf = "";
+          }
+          // Quebra frase muito longa em vírgula/travessão/espaço sem cortar palavras
+          let rest = sent;
+          while (rest.length > maxLen) {
+            let cut = rest.lastIndexOf(" — ", maxLen);
+            if (cut < Math.floor(maxLen * 0.45)) cut = rest.lastIndexOf(", ", maxLen);
+            if (cut < Math.floor(maxLen * 0.45)) cut = rest.lastIndexOf(" ", maxLen);
+            if (cut <= 0) cut = maxLen;
+            chunks.push(rest.slice(0, cut + (rest[cut] === "," ? 1 : 0)).trim());
+            rest = rest.slice(cut + (rest[cut] === "," ? 1 : 0)).trim();
+          }
+          if (rest) buf = rest;
+        } else if (buf && (buf.length + 1 + sent.length) > maxLen) {
+          chunks.push(buf);
+          buf = sent;
+        } else {
+          buf = buf ? `${buf} ${sent}` : sent;
+        }
+      }
+      if (buf) chunks.push(buf);
+    };
+
+    for (const part of explicitParts) {
+      if (part.length <= maxLen) {
+        chunks.push(part);
+        continue;
+      }
+      const paragraphs = part.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+      for (const para of paragraphs) {
+        flushBySentences(para);
+      }
+    }
+
+    return chunks;
+  }
+
   async function botSay(messages) {
     const rawList = Array.isArray(messages) ? messages : [messages];
     const list = [];
     rawList.forEach((item) => {
       if (Array.isArray(item)) {
         item.forEach((sub) => {
-          if (typeof sub === "string" && sub.trim()) list.push(sub.trim());
+          list.push(...splitLongWhatsAppMessage(sub));
         });
-      } else if (typeof item === "string" && item.trim()) {
-        item.split(/\s*\|\|\|\s*/).forEach((part) => {
-          if (part.trim()) list.push(part.trim());
-        });
+      } else {
+        list.push(...splitLongWhatsAppMessage(item));
       }
     });
 
     for (let i = 0; i < list.length; i++) {
       const msg = list[i];
       showTypingIndicator("digitando...");
-      const minMs = i === 0 ? 2200 : 1500;
-      const maxMs = i === 0 ? 4800 : 3200;
-      const baseByLength = minMs + Math.min(2000, msg.length * 9);
-      const jitter = Math.floor(Math.random() * 650);
+      const minMs = i === 0 ? 1800 : 1100;
+      const maxMs = i === 0 ? 3600 : 2400;
+      const baseByLength = minMs + Math.min(1500, msg.length * 8);
+      const jitter = Math.floor(Math.random() * 450);
       const typingDelay = Math.min(maxMs, Math.max(minMs, baseByLength + jitter));
       await sleep(typingDelay);
       hideTypingIndicator();
       appendMessage("in", msg);
-      if (i < list.length - 1) await sleep(380);
+      if (i < list.length - 1) await sleep(320);
     }
   }
 
@@ -1107,8 +1185,10 @@
       ];
     }
     return [
-      `Show! Pro nosso *almoço buffet no fogão à lenha para grupos* (2026), funciona assim:\n\n• *R$ 64 por adulto* no *pagamento único* (quando o responsável/agência fecha tudo numa conta só — nesse caso não dá pra misturar com pagamentos separados)\n• *R$ 68 por adulto* se cada pessoa preferir pagar *individualmente no caixa*\n• *Crianças* pagam no quilo (*R$ 99,90/kg* — R$ 9,99/100g)\n• *Bebidas e sobremesas* são à parte (*sobremesas R$ 69,90/kg*)`,
-      `A gente também dá *1 cortesia a cada 10 adultos pagantes* (máximo de 3 por grupo, pra guia/motorista) e recebe grupos até *15h20* (fechamos às 15h30) 😊`
+      `Show! Pro nosso *almoço no fogão à lenha para grupos* (2026), fica assim:`,
+      `• *R$ 64/adulto* no *pagamento único* (tudo numa conta só, sem misturar formatos)\n• *R$ 68/adulto* se cada um pagar *separado no caixa*`,
+      `Crianças pagam no quilo (*R$ 99,90/kg* — R$ 9,99/100g) e bebidas/sobremesas são à parte (*sobremesas R$ 69,90/kg*).`,
+      `Também temos *1 cortesia a cada 10 adultos pagantes* (máx. 3) e recebemos grupos até *15h20* 😊`
     ];
   }
 
@@ -1321,19 +1401,12 @@
       extraNotes.push("_Os pedidos especiais ficam sujeitos à aprovação da gerência._");
     }
 
-    return (
-      `Anotei tudo aqui! Dá uma conferida se ficou certinho:\n\n` +
-      `• *Responsável:* ${b.nome_responsavel} (${b.empresa_agencia})\n` +
-      `• *Contato:* ${b.telefone_contato}\n` +
-      `• *Data e horário:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} às *${formatTimeBR(b.horario_chegada)}*\n` +
-      `• *Serviço:* ${b.servico}\n` +
-      `• *Pessoas:* ${b.adultos} adultos pagantes, ${b.criancas} criança(s) e ${cortesias} cortesia(s) _(total: ${totalSalao} lugares)_\n` +
-      `• *Reembarque:* ${reembText}\n` +
-      `• *Acerto:* ${pagamentoDisplay} — *${valorDisplay}* _(bebidas e sobremesas à parte)_` +
-      obsText +
-      (extraNotes.length ? `\n\n${extraNotes.join("\n")}` : "") +
-      `\n\nTudo certo? Posso registrar e passar pra nossa equipe confirmar com você? 😊`
-    );
+    return [
+      `Anotei tudo aqui! Dá uma conferida se ficou certinho:`,
+      `• *Responsável:* ${b.nome_responsavel} (${b.empresa_agencia})\n• *Contato:* ${b.telefone_contato}\n• *Data e hora:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} às *${formatTimeBR(b.horario_chegada)}*`,
+      `• *Serviço:* ${b.servico}\n• *Pessoas:* ${b.adultos} adultos, ${b.criancas} criança(s) e ${cortesias} cortesia(s) _(total: ${totalSalao})_\n• *Reembarque:* ${reembText}\n• *Acerto:* ${pagamentoDisplay} — *${valorDisplay}*` + obsText,
+      (extraNotes.length ? `${extraNotes.join("\n")}\n\n` : "") + `Tudo certo? Posso registrar e passar pra nossa equipe confirmar com você? 😊`
+    ];
   }
 
   // =========================================================================
