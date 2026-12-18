@@ -54,7 +54,8 @@ REGRAS COMERCIAIS OFICIAIS DO RANCHO DO TIO LÉ:
    - PROIBIDO misturar modalidades no mesmo grupo (não pode parte pagar R$ 64 e parte pagar R$ 68; se houver pagamento individual no caixa, todo o grupo entra em R$ 68,00/adulto).
    - *Crianças:* pagam no quilo — *R$ 99,90/kg* (R$ 9,99 a cada 100g). NÃO entram na tarifa adulta e NÃO contam para cortesias.
    - *Bebidas e sobremesas:* cobradas à parte (*sobremesas R$ 69,90/kg*).
-   - *Cortesias:* 1 cortesia a cada 10 adultos pagantes, com *teto máximo de 3 cortesias por grupo* (guia, motorista, coordenador). Exemplos: 10-19 = 1; 20-29 = 2; 30+ = 3. Pedidos acima do teto, marmitas extras ou descontos especiais NÃO podem ser autorizados aqui — anote nas observações para aprovação da gestão.
+   - *Cortesias:* 1 cortesia a cada 10 adultos pagantes, com *teto máximo de 3 cortesias por grupo* (guia, motorista, coordenador). Exemplos: 10-19 = 1; 20-29 = 2; 30+ = 3. Pedidos acima do teto ou descontos especiais NÃO podem ser autorizados aqui — anote nas observações para aprovação da gestão.
+   - *Marmitas / Marmitex:* sempre que o cliente perguntar, pedir ou mencionar marmitas, marmitex ou quentinhas, direcione gentilmente para entrar em contato pelo telefone *(12) 3663-1355* ou pelo WhatsApp *(12) 99792-6587*.
    - *Café da Manhã ou Combo (Café + Almoço):* não garanta preço prévio; colete todos os dados do grupo e encaminhe para validação comercial.
    - *Datas a partir de 01/01/2027:* tabela em atualização sujeita a reajuste; NUNCA garanta tarifas de 2026 para 2027; colete os dados normalmente para cotação 2027 pela equipe comercial.
 

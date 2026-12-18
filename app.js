@@ -948,12 +948,13 @@
     const n = normalizeText(raw);
     return {
       asksAudioOrAttachment: /\b(audio|voz|gravar|mandar foto|enviar foto|anexo|anexar|pdf|documento|arquivo|imagem|comprovante)\b/.test(n),
+      asksMarmita: /\b(marmita|marmitas|marmitex|quentinha|quentinhas)\b/.test(n),
       asksDrinksOrDessert: /\b(bebida|refrigerante|suco|agua|cerveja|vinho|sobremesa|doce|pudim|incluso|inclusa|incluido)\b/.test(n),
       asksChildren: /\b(crianca|criancas|menor|menores|filho|filhos|idade|quilo|kg)\b/.test(n),
       asksCourtesy: /\b(cortesia|cortesias|guia paga|motorista paga|coordenador|gratis|gratuidade)\b/.test(n),
       asksCourtesyException:
         /\b([4-9]|[1-9]\d)\s*cortesias?\b/.test(n) ||
-        /\b(mais\s*cortesia|cortesia\s*extra|marmita\s*extra|marmitas?\b|desconto\s*especial|abaixar|melhorar\s*o\s*valor|condicao\s*especial|parceria\s*especial|acima\s*do\s*teto)\b/.test(n),
+        /\b(mais\s*cortesia|cortesia\s*extra|desconto\s*especial|abaixar|melhorar\s*o\s*valor|condicao\s*especial|parceria\s*especial|acima\s*do\s*teto)\b/.test(n),
       asksPrices: /\b(preco|precos|valor|valores|tabela|tarifa|quanto custa|quanto e|orcamento|cotacao)\b/.test(n),
       asksHoursOrCapacity: /\b(horario|funciona|abre|fecha|ate que horas|capacidade|quantos lugares|tempo|permanencia)\b/.test(n),
       mentionsCityTour: /\b(city\s*tour|passeio|teleferico|horto|capivari|trem|maria fumaca|horario marcado|roteiro)\b/.test(n),
@@ -967,6 +968,15 @@
   // =========================================================================
   // MESSAGE BUILDERS (ZERO PRIVILEGED / INTERNAL DATA EXPOSED TO CLIENTS)
   // =========================================================================
+  function buildMarmitaRedirect() {
+    return (
+      `Para pedidos e informações sobre *marmitas*, por favor entre em contato diretamente pelos nossos canais:\n\n` +
+      `• *Telefone:* (12) 3663-1355\n` +
+      `• *WhatsApp:* (12) 99792-6587\n\n` +
+      `Nossa equipe vai te atender rapidinho por lá! 😊 Se precisar de algo sobre o salão ou reserva de grupo, pode continuar por aqui.`
+    );
+  }
+
   function buildWelcomeMessage() {
     return (
       `Olá! Tudo bem? Seja muito bem-vindo(a) ao *Restaurante Rancho do Tio Lé*, aqui em Campos do Jordão! 😊\n\n` +
@@ -1274,6 +1284,19 @@
         return;
       }
 
+      // 0.85. Marmitas — direciona diretamente para telefone/WhatsApp oficial
+      if (flags.asksMarmita && state.stage !== "confirm") {
+        const marmitaMsg = buildMarmitaRedirect();
+        replies.push(marmitaMsg);
+        if (state.segment !== "grupo") {
+          chatHistory.push({ role: "user", text });
+          chatHistory.push({ role: "model", text: marmitaMsg });
+          await botSay(replies);
+          state.isProcessing = false;
+          return;
+        }
+      }
+
       // 1. Completed state restart / new inquiry
       if (state.stage === "completed") {
         if (/\b(nova reserva|outro grupo|outro agendamento|mais um|outra data|preco|valor)\b/.test(n)) {
@@ -1508,7 +1531,7 @@
           b.observacoes.push(`Pedido de exceção para gestão: "${text.slice(0, 90)}"`);
         }
         replies.push(
-          `Entendo perfeitamente o seu pedido! Pela nossa regra padrão, trabalhamos com *1 cortesia a cada 10 adultos pagantes*, com *teto máximo de 3 cortesias por grupo* (para guia, motorista e coordenador), e não consigo autorizar cortesias acima desse teto, marmitas extras ou descontos fora da tabela por aqui.\n\n` +
+          `Entendo perfeitamente o seu pedido! Pela nossa regra padrão, trabalhamos com *1 cortesia a cada 10 adultos pagantes*, com *teto máximo de 3 cortesias por grupo* (para guia, motorista e coordenador), e não consigo autorizar cortesias acima desse teto ou descontos fora da tabela por aqui.\n\n` +
           `Mas já deixei sua solicitação anotada para encaminhar à *aprovação da gestão* junto com os dados do grupo. 🤝`
         );
       } else if (flags.asksCourtesy) {
