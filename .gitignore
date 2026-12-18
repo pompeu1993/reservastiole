@@ -3,4 +3,8 @@ Thumbs.db
 desktop.ini
 *.log
 agendamentos-pendentes.json
+.env
+.env.local
+gemini.local.json
+
 

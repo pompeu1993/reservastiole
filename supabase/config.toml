@@ -1,0 +1,4 @@
+project_id = "dfvqawrcpdfpcosczcql"
+
+[functions.chat-tiole]
+verify_jwt = false

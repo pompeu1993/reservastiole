@@ -1,36 +1,41 @@
 # Restaurante Rancho do Tio Lé — Atendimento WhatsApp (Reservas e Grupos)
 
-Interface web responsiva inspirada no WhatsApp para atendimento comercial humanizado, triagem de clientes avulsos/grupos e **consulta, leitura e gravação automática de agendamentos diretamente no Supabase** (`public.agendamentos`).
+Interface web responsiva inspirada no WhatsApp para atendimento comercial humanizado com **API do Google Gemini (`gemini-2.5-flash`)** e **Supabase** (`public.agendamentos`), protegendo integralmente informações privilegiadas e internas do restaurante.
 
-## Banco de Dados Oficial (Supabase)
-- **Projeto:** `dfvqawrcpdfpcosczcql` (`https://dfvqawrcpdfpcosczcql.supabase.co`)
-- **Tabela:** `public.agendamentos` (criada via [`supabase/migrations/20261218134500_create_agendamentos.sql`](./supabase/migrations/20261218134500_create_agendamentos.sql))
-- **Carga inicial migrada da planilha Google Sheets:** 51 registros reais das 4 abas (`DEZEMBRO 2026`, `JANEIRO 2027`, `MARÇO 2027`, `JULHO 2027`), versionada em [`supabase/seed.sql`](./supabase/seed.sql).
-- **Segurança (RLS):** Row Level Security habilitado com leitura pública (`SELECT`) e inserção controlada (`INSERT`) apenas para novas solicitações com `origem = 'whatsapp_ia'` e status inicial pendente. Alterações (`UPDATE`) e exclusões (`DELETE`) são bloqueadas para a chave pública (`anon`).
+## Arquitetura (Gemini + Supabase + Privacidade)
+- **Atendimento inteligente com API do Gemini:**
+  - Edge Function [`supabase/functions/chat-tiole/index.ts`](./supabase/functions/chat-tiole/index.ts) usando `gemini-2.5-flash` com **Function Calling** nativo para responder qualquer pergunta de forma natural, consultar disponibilidade e registrar reservas após confirmação do cliente.
+  - Suporte também em modo local no [`server.ps1`](./server.ps1) via `/api/chat` (usando variável `GEMINI_API_KEY` ou `.env` / `gemini.local.json`, ambos no `.gitignore`).
+  - Fallback automático para o motor de regras local caso a Edge Function ainda não esteja implantada.
+- **Banco de dados Supabase (`dfvqawrcpdfpcosczcql`):**
+  - Tabela `public.agendamentos` criada via [`supabase/migrations/20261218134500_create_agendamentos.sql`](./supabase/migrations/20261218134500_create_agendamentos.sql) com os **51 registros reais** migrados em [`supabase/seed.sql`](./supabase/seed.sql).
+  - **Blindagem de privacidade ([`supabase/migrations/20261218141000_restrict_public_reads_add_availability_rpc.sql`](./supabase/migrations/20261218141000_restrict_public_reads_add_availability_rpc.sql)):**
+    - Visitantes públicos (`anon`) **não** possuem `SELECT` na tabela `public.agendamentos` (impede vazamento de nomes, telefones, observações ou quantidades de reservas).
+    - A verificação de disponibilidade roda via RPC `public.verificar_disponibilidade` (calculando internamente em schema `private`), retornando **apenas** disponibilidade categórica e horários livres sugeridos — zero dados privilegiados.
+    - Novas solicitações são gravadas via `INSERT` controlado por RLS (`origem = 'whatsapp_ia'`, status pendente, `Prefer: return=minimal`).
 
-## Configuração da Chave Pública (`publishableKey`)
-Em [`supabase-config.json`](./supabase-config.json), configure a chave pública **Publishable key** (`sb_publishable_...`) do projeto (disponível em *Supabase Dashboard > Project Settings > API Keys*) — ou cole diretamente no painel **Dados do contato > Conexão Supabase** na interface.
+## Ativar a API do Gemini (Passo Único — Chave Protegida)
+> **Segurança:** nunca coloque sua `GEMINI_API_KEY` no código-fonte ou no GitHub.
 
-> **Segurança:** nunca utilize chaves `sb_secret_...`, `service_role` ou tokens `sbp_...` no frontend ou em `supabase-config.json`.
+### Opção A — Para funcionar no GitHub Pages e em qualquer dispositivo (Recomendado)
+1. Gere sua chave gratuita em https://aistudio.google.com/apikey.
+2. Cadastre o segredo no Supabase:
+   - Pelo painel: **Supabase Dashboard > Edge Functions > Secrets** → adicione `GEMINI_API_KEY` com sua chave; **ou**
+   - Via CLI: `npx supabase secrets set GEMINI_API_KEY=sua_chave_aqui --project-ref dfvqawrcpdfpcosczcql`
+3. Implante a função `chat-tiole`:
+   ```bash
+   npx supabase functions deploy chat-tiole --project-ref dfvqawrcpdfpcosczcql --no-verify-jwt
+   ```
+
+### Opção B — Para testar imediatamente no computador local (`server.ps1`)
+Crie um arquivo `.env` na pasta do projeto (ignorado pelo Git) com:
+```env
+GEMINI_API_KEY=sua_chave_aqui
+```
+E execute `Iniciar Atendimento Tio Le.bat` (`http://localhost:8080/`).
 
 ## Recursos
-- **Visual WhatsApp Web & Mobile responsivo** (modo claro e escuro) com foto de perfil oficial do Restaurante Rancho do Tio Lé.
+- **Visual WhatsApp Web & Mobile responsivo** (modo claro e escuro), sem menus numéricos e sem exposição da agenda interna na tela do cliente.
+- **Indicador `Digitando...`** sincronizado entre a lista de conversas lateral, cabeçalho e balão (3 a 6 segundos naturais).
 - **Exclusivo por texto digitado** (sem microfone/áudio e sem envio de anexos).
-- **Atendimento humanizado sem menus numéricos**, com indicador `digitando...` variando naturalmente entre **3 e 6 segundos**.
-- **Consultas e inserções automáticas no Supabase:**
-  - Verifica disponibilidade em tempo real por janela de 1 hora (suportando faixas como `11h às 12h`, `11h30 às 12h00`, `19h às 23h`, alertas de grupos sem horário definido, pax pendente e reembarque).
-  - Permite consultar reservas diretamente no chat (ex.: *"consultar reserva da Fernanda"*, *"quais reservas tem dia 20/12"*, *"ver agenda de janeiro 2027"*).
-  - Grava novas solicitações automaticamente na tabela `public.agendamentos` ao confirmar no chat.
-  - Painel **Dados do contato** com abas por mês, busca em tempo real, link direto para o Supabase e exportação CSV.
-- **Regras comerciais completas (Campos do Jordão - SP):**
-  - Triagem obrigatória (família/avulso vs. grupo/excursão/agência/empresa).
-  - Tabela 2026 para grupos: Pagamento Único (**R$ 64,00/adulto**, sem misturar modalidades) e Pagamento Individual (**R$ 68,00/adulto**).
-  - Crianças no quilo (**R$ 99,90/kg** — R$ 9,99/100g), fora da base de cortesias.
-  - Bebidas e sobremesas à parte (**R$ 69,90/kg**).
-  - Café da Manhã / Combos e Virada de Ano (2027+) encaminhados para cotação comercial sem garantia prévia de tarifa.
-  - Cortesias: 1 a cada 10 adultos pagantes (teto máximo de 3 cortesias).
-  - Operação: capacidade total de **250 lugares**, permanência média de **1 hora**, horário limite de chegada **15h20** (fechamento às 15h30), controle de **reembarque** (`S`/`N`) e contenção na faixa de pico (**12h00–14h00**).
-
-## Como Executar
-- **Modo local (Windows):** execute `Iniciar Atendimento Tio Le.bat` (servidor PowerShell nativo em `http://localhost:8080/`) com APIs `/api/agendamentos`, `/api/disponibilidade`, `/api/consultar`, `/api/config` e `/api/csv` integradas ao Supabase.
-- **Modo estático (GitHub Pages):** comunica-se diretamente do navegador com a Data API REST do Supabase (`https://dfvqawrcpdfpcosczcql.supabase.co/rest/v1/agendamentos`).
+- **Regras comerciais completas (Campos do Jordão - SP):** triagem obrigatória (avulso vs. grupo), tabela 2026 (R$ 64 único sem misturar modalidades / R$ 68 individual), crianças R$ 99,90/kg, bebidas/sobremesas à parte (R$ 69,90/kg), 1 cortesia a cada 10 adultos pagantes (máx. 3), Café/Combo e 2027+ sob cotação comercial, chegada até 15h20 (encerramento 15h30), contenção no pico (12h00–14h00) e reembarque (`S`/`N`).

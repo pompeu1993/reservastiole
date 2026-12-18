@@ -12,7 +12,6 @@
     MAX_COURTESIES: 3,
     ADULTS_PER_COURTESY: 10,
     CAPACITY_TOTAL: 250,
-    PEAK_CONTAINMENT_LIMIT: 160,
     LAST_GROUP_ARRIVAL_MIN: 15 * 60 + 20, // 15:20
     CLOSING_TIME_STR: "15h30",
     PEAK_START_MIN: 12 * 60, // 12:00
@@ -21,18 +20,16 @@
   };
 
   // =========================================================================
-  // SUPABASE LIVE DATABASE CONFIGURATION
+  // SUPABASE LIVE BACKEND CONFIGURATION (PUBLIC KEY ONLY — NO PRIVILEGED READS)
   // =========================================================================
   const SUPABASE_DEFAULTS = {
     projectRef: "dfvqawrcpdfpcosczcql",
     supabaseUrl: "https://dfvqawrcpdfpcosczcql.supabase.co",
     publishableKey: "sb_publishable_Lym0vcvAT8HyL_oOBDhAvg_5oyQU1xR",
     tableName: "agendamentos",
-    dashboardUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/editor",
-    apiKeysUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/settings/api-keys"
+    chatFunctionUrl: "https://dfvqawrcpdfpcosczcql.supabase.co/functions/v1/chat-tiole"
   };
 
-  const PUBLISHABLE_KEY_STORAGE = "tiole_supabase_publishable_key_v1";
   const MONTHS_PT_UPPER = [
     "JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO",
     "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"
@@ -41,10 +38,8 @@
   let sbConfig = { ...SUPABASE_DEFAULTS };
   let configLoaded = false;
   let useDirectSupabase = false; // true em modo estático (GitHub Pages / sem server.ps1)
-
-  let activeDrawerTab = "ALL";
-  let drawerSearchTerm = "";
-  let lastRenderedSnapshot = null;
+  let geminiUnavailable = false; // evita retentativas lentas se a Edge Function ainda não foi implantada
+  const chatHistory = [];        // histórico multi-turn para a API do Gemini
 
   // =========================================================================
   // DOM ELEMENTS
@@ -62,17 +57,6 @@
     btnOpenContactInfo: document.getElementById("btnOpenContactInfo"),
     btnCloseDrawer: document.getElementById("btnCloseDrawer"),
     btnThemeToggle: document.getElementById("btnThemeToggle"),
-    btnRefreshCsv: document.getElementById("btnRefreshCsv"),
-    btnOpenSheetDrawer: document.getElementById("btnOpenSheetDrawer"),
-    btnDownloadCsvDrawer: document.getElementById("btnDownloadCsvDrawer"),
-    sheetTabsBar: document.getElementById("sheetTabsBar"),
-    sheetSearchInput: document.getElementById("sheetSearchInput"),
-    csvStats: document.getElementById("csvStats"),
-    csvList: document.getElementById("csvList"),
-    supabaseKeyDetails: document.getElementById("supabaseKeyDetails"),
-    supabaseKeyInput: document.getElementById("supabaseKeyInput"),
-    btnSaveSupabaseKey: document.getElementById("btnSaveSupabaseKey"),
-    supabaseKeyStatus: document.getElementById("supabaseKeyStatus"),
     waToast: document.getElementById("waToast")
   };
 
@@ -119,12 +103,6 @@
     return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   }
 
-  function nowDateTimeStr() {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-
   function escapeHtml(str) {
     return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
@@ -167,13 +145,6 @@
     const min = m[2] ? parseInt(m[2], 10) : 0;
     if (h < 0 || h > 23 || min < 0 || min > 59) return -1;
     return h * 60 + min;
-  }
-
-  function minutesToHHMM(mins) {
-    if (mins < 0) return "";
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
   }
 
   function formatTimeBR(hhmm) {
@@ -242,7 +213,7 @@
   function parseHorarioWindow(rawTime) {
     if (!rawTime) return { hasTime: false, startMin: null, endMin: null };
     const s = normalizeText(rawTime);
-    const rangeM = /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|–|—)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?/i.exec(s);
+    const rangeM = /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|\u2013|\u2014)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?/i.exec(s);
     if (rangeM) {
       const h1 = parseInt(rangeM[1], 10);
       const m1 = rangeM[2] ? parseInt(rangeM[2], 10) : 0;
@@ -263,9 +234,11 @@
     return { hasTime: false, startMin: null, endMin: null };
   }
 
-  function isUnsafePrivateKey(key) {
-    const k = String(key || "").trim();
-    return /^sb_secret_/i.test(k) || /^sbp_/i.test(k);
+  function generateProtocolCode() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const rand = Math.floor(100 + Math.random() * 900);
+    return `TL-${pad(now.getDate())}${pad(now.getMonth() + 1)}-${rand}`;
   }
 
   function showToast(msg) {
@@ -288,7 +261,7 @@
   }
 
   // =========================================================================
-  // MESSAGE RENDERING (WhatsApp Authentic Bubbles)
+  // MESSAGE RENDERING (WhatsApp Authentic Bubbles & Synchronized Sidebar)
   // =========================================================================
   function appendMessage(sender, text) {
     const isNewSender = state.lastSender !== sender;
@@ -362,7 +335,7 @@
     if (row) row.remove();
   }
 
-  async function botSay(messages, checkingDb = false) {
+  async function botSay(messages) {
     const list = Array.isArray(messages) ? messages : [messages];
     const MIN_TYPING_MS = 3000;
     const MAX_TYPING_MS = 6000;
@@ -381,7 +354,7 @@
   }
 
   // =========================================================================
-  // SUPABASE CONFIGURATION & DIRECT REST CLIENT
+  // SUPABASE PRIVATE-SAFE CLIENT (RPC AVAILABILITY + WRITE-ONLY INSERT)
   // =========================================================================
   async function ensureSupabaseConfig() {
     if (configLoaded) return sbConfig;
@@ -393,44 +366,13 @@
         sbConfig = {
           projectRef: cfg.projectRef || SUPABASE_DEFAULTS.projectRef,
           supabaseUrl: (cfg.supabaseUrl || SUPABASE_DEFAULTS.supabaseUrl).replace(/\/$/, ""),
-          publishableKey: (cfg.publishableKey || "").trim(),
+          publishableKey: (cfg.publishableKey || SUPABASE_DEFAULTS.publishableKey).trim(),
           tableName: cfg.tableName || SUPABASE_DEFAULTS.tableName,
-          dashboardUrl: cfg.dashboardUrl || SUPABASE_DEFAULTS.dashboardUrl,
-          apiKeysUrl: SUPABASE_DEFAULTS.apiKeysUrl
+          chatFunctionUrl: (cfg.chatFunctionUrl || SUPABASE_DEFAULTS.chatFunctionUrl).trim()
         };
       }
     } catch (_) {}
-
-    const localKey = (localStorage.getItem(PUBLISHABLE_KEY_STORAGE) || "").trim();
-    if (localKey && !isUnsafePrivateKey(localKey)) {
-      sbConfig.publishableKey = localKey;
-    }
-
-    if (el.supabaseKeyInput) {
-      el.supabaseKeyInput.value = sbConfig.publishableKey || "";
-    }
-    updateSupabaseKeyStatusUI();
     return sbConfig;
-  }
-
-  function getActivePublishableKey() {
-    const localKey = (localStorage.getItem(PUBLISHABLE_KEY_STORAGE) || "").trim();
-    const key = (localKey && !isUnsafePrivateKey(localKey)) ? localKey : (sbConfig.publishableKey || "").trim();
-    if (isUnsafePrivateKey(key)) return "";
-    return key;
-  }
-
-  function updateSupabaseKeyStatusUI() {
-    if (!el.supabaseKeyStatus) return;
-    const key = getActivePublishableKey();
-    if (key) {
-      el.supabaseKeyStatus.textContent = "Conectado ao Supabase (consulta, leitura e inserção automática ativas).";
-      el.supabaseKeyStatus.className = "wa-script-status active";
-    } else {
-      el.supabaseKeyStatus.textContent = "Informe a Publishable key (sb_publishable_...) do projeto dfvqawrcpdfpcosczcql para ativar leitura e gravação ao vivo.";
-      el.supabaseKeyStatus.className = "wa-script-status";
-      if (el.supabaseKeyDetails) el.supabaseKeyDetails.open = true;
-    }
   }
 
   function buildSupabaseHeaders(apiKey, extra = {}) {
@@ -439,293 +381,74 @@
       Accept: "application/json",
       ...extra
     };
-    // Chaves publishable modernas (sb_publishable_...) vão apenas no header apikey;
-    // apenas chaves JWT legadas (eyJ...) usam Authorization: Bearer.
     if (/^eyJ/.test(apiKey)) {
       headers.Authorization = `Bearer ${apiKey}`;
     }
     return headers;
   }
 
-  async function supabaseRestFetch(method, queryString = "", bodyObj = null, extraHeaders = {}) {
+  async function apiChatWithGemini(userText) {
+    if (geminiUnavailable) return null;
     await ensureSupabaseConfig();
-    const apiKey = getActivePublishableKey();
-    if (!apiKey) {
-      const err = new Error("MISSING_SUPABASE_KEY");
-      err.code = "MISSING_SUPABASE_KEY";
-      throw err;
-    }
 
-    const url = `${sbConfig.supabaseUrl}/rest/v1/${sbConfig.tableName}${queryString ? "?" + queryString.replace(/^\?/, "") : ""}`;
-    const headers = buildSupabaseHeaders(
-      apiKey,
-      bodyObj ? { "Content-Type": "application/json", ...extraHeaders } : extraHeaders
-    );
-
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: bodyObj ? JSON.stringify(bodyObj) : undefined
-    });
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`Supabase HTTP ${res.status}: ${text || res.statusText}`);
-    }
-    const txt = await res.text();
-    return txt ? JSON.parse(txt) : null;
-  }
-
-  function normalizeDbRow(row) {
-    const dateBR = normalizeDateBR(row.data_evento);
-    const dateInfo = getDateInfo(dateBR);
-    const hasStart = row.horario_inicio_min !== null && row.horario_inicio_min !== undefined && row.horario_inicio_min !== "";
-    const startMin = hasStart ? Number(row.horario_inicio_min) : -1;
-    const endMin = (row.horario_fim_min !== null && row.horario_fim_min !== undefined && row.horario_fim_min !== "")
-      ? Number(row.horario_fim_min)
-      : (hasStart ? Math.min(1440, startMin + 60) : -1);
-
-    const paxIndefinido = row.pagantes_pax === null || row.pagantes_pax === undefined || row.pagantes_pax === "";
-    const paxNum = paxIndefinido ? 0 : Number(row.pagantes_pax);
-    const paxStr = paxIndefinido ? "?" : String(paxNum);
-
-    return {
-      ID: `SB-${row.id}`,
-      Db_ID: Number(row.id),
-      Aba: row.aba || getTabNameForDate(dateBR),
-      Origem: row.origem || "supabase",
-      Data: dateBR,
-      Data_ISO: dateInfo.valid ? dateInfo.iso : (row.data_evento || ""),
-      Dia_Semana: dateInfo.valid ? dateInfo.dayName : "",
-      Horario: row.horario || "?",
-      Horario_HHMM: hasStart ? minutesToHHMM(startMin) : "",
-      Tem_Horario: hasStart,
-      StartMin: startMin,
-      EndMin: endMin,
-      Responsavel_Grupo: row.responsavel_grupo || "Grupo sem identificação",
-      Servico: row.servico || "Almoço",
-      Pagantes_Pax: paxStr,
-      Pagantes_Num: paxNum,
-      Pax_Indefinido: paxIndefinido,
-      Criancas: Number(row.criancas || 0),
-      Cortesias: Number(row.cortesias || 0),
-      Reembarque: row.reembarque || "?",
-      Forma_Pagamento: row.forma_pagamento || "",
-      Telefone_Contato: row.telefone_contato || "",
-      Status: row.status || "Aguardando confirmação",
-      Cancelado: Boolean(row.cancelado),
-      Observacoes: row.observacoes || "",
-      Created_At: row.created_at || ""
-    };
-  }
-
-  async function fetchDirectSupabaseSnapshot() {
-    const rawRows = await supabaseRestFetch(
-      "GET",
-      "select=*&order=data_evento.asc,horario_inicio_min.asc.nullslast,id.asc"
-    );
-    const rows = Array.isArray(rawRows) ? rawRows.map(normalizeDbRow) : [];
-
-    const tabsOrder = [];
-    const tabsMap = {};
-    rows.forEach((rec) => {
-      if (!tabsMap[rec.Aba]) {
-        tabsMap[rec.Aba] = { name: rec.Aba, registros: 0, pax_ativos: 0 };
-        tabsOrder.push(rec.Aba);
-      }
-      tabsMap[rec.Aba].registros += 1;
-      if (!rec.Cancelado) tabsMap[rec.Aba].pax_ativos += rec.Pagantes_Num;
-    });
-
-    return {
-      ok: true,
-      fonte: "supabase",
-      project_ref: sbConfig.projectRef,
-      supabase_url: sbConfig.supabaseUrl,
-      dashboard_url: sbConfig.dashboardUrl,
-      synced_at: nowDateTimeStr(),
-      capacidade_total: RULES.CAPACITY_TOTAL,
-      abas: tabsOrder.map((k) => tabsMap[k]),
-      total_registros: rows.length,
-      agendamentos: rows
-    };
-  }
-
-  function computeAvailabilityFromRows(rows, rawDate, rawTime, totalPeople) {
-    const dateBR = normalizeDateBR(rawDate);
-    const dateInfo = getDateInfo(dateBR);
-    if (!dateInfo.valid) return { ok: false, erro: "Data inválida. Use o formato DD/MM/AAAA." };
-
-    const capacidadeTotal = RULES.CAPACITY_TOTAL;
-    const limiteContencaoPico = RULES.PEAK_CONTAINMENT_LIMIT;
-
-    const reservasDia = [];
-    let gruposSemHorario = 0;
-    let pessoasSemHorario = 0;
-    let gruposPaxIndefinidoDia = 0;
-    let totalPaxDia = 0;
-
-    rows.forEach((r) => {
-      if (r.Data === dateBR && !r.Cancelado) {
-        totalPaxDia += Number(r.Pagantes_Num) || 0;
-        if (r.Pax_Indefinido) gruposPaxIndefinidoDia += 1;
-        if (!r.Tem_Horario) {
-          gruposSemHorario += 1;
-          pessoasSemHorario += Number(r.Pagantes_Num) || 0;
-        }
-        reservasDia.push({
-          id: r.ID,
-          aba: r.Aba,
-          horario: r.Horario,
-          tem_horario: r.Tem_Horario,
-          grupo: r.Responsavel_Grupo,
-          servico: r.Servico,
-          pessoas: Number(r.Pagantes_Num) || 0,
-          pax_raw: r.Pagantes_Pax,
-          reembarque: r.Reembarque,
-          status: r.Status,
-          origem: r.Origem
-        });
-      }
-    });
-
-    const slotOccupancy = (targetMin) => {
-      let occupied = 0;
-      let groupsCount = 0;
-      let unknownPaxGroups = 0;
-      let reembarqueCount = 0;
-      const targetEnd = targetMin + 60;
-
-      rows.forEach((r) => {
-        if (r.Data !== dateBR || r.Cancelado || !r.Tem_Horario) return;
-        if (r.StartMin < targetEnd && targetMin < r.EndMin) {
-          occupied += Number(r.Pagantes_Num) || 0;
-          groupsCount += 1;
-          if (r.Pax_Indefinido) unknownPaxGroups += 1;
-          if (/^s/i.test(r.Reembarque || "")) reembarqueCount += 1;
-        }
-      });
-      return { occupied, groupsCount, unknownPaxGroups, reembarqueCount };
+    const payload = {
+      message: userText,
+      history: chatHistory.slice(-24)
     };
 
-    const candidates = ["11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:15", "14:30", "15:00", "15:20"];
-    const horariosLivres = [];
-    const horariosForaPico = [];
-    candidates.forEach((t) => {
-      const tm = timeToMinutes(t);
-      const occ = slotOccupancy(tm);
-      const inPeak = tm >= RULES.PEAK_START_MIN && tm <= RULES.PEAK_END_MIN;
-      const lim = inPeak ? limiteContencaoPico : capacidadeTotal;
-      if (occ.occupied + (totalPeople || 0) <= lim) {
-        horariosLivres.push(t);
-        if (!inPeak) horariosForaPico.push(t);
-      }
-    });
-
-    const result = {
-      ok: true,
-      fonte: "supabase",
-      synced_at: nowDateTimeStr(),
-      data: dateBR,
-      aba_mes: getTabNameForDate(dateBR),
-      dia_semana: dateInfo.dayName,
-      fim_de_semana: dateInfo.isWeekend,
-      ano_2027_ou_posterior: dateInfo.is2027Plus,
-      capacidade_total: capacidadeTotal,
-      total_pax_no_dia: totalPaxDia,
-      grupos_sem_horario_no_dia: gruposSemHorario,
-      pessoas_sem_horario_no_dia: pessoasSemHorario,
-      grupos_pax_indefinido_dia: gruposPaxIndefinidoDia,
-      reservas_no_dia: reservasDia,
-      horarios_sugeridos: horariosLivres,
-      horarios_fora_pico: horariosForaPico
-    };
-
-    if (rawTime) {
-      const reqMin = timeToMinutes(rawTime);
-      result.horario_valido = reqMin >= 0;
-      result.horario_solicitado = reqMin >= 0 ? minutesToHHMM(reqMin) : rawTime;
-      if (reqMin < 0) {
-        result.motivo = "Horário inválido.";
-        return result;
-      }
-      if (reqMin > RULES.LAST_GROUP_ARRIVAL_MIN) {
-        result.disponivel = false;
-        result.bloqueio_horario_limite = true;
-        result.nivel = "apos_limite";
-        return result;
-      }
-
-      const slot = slotOccupancy(reqMin);
-      const inPeak = reqMin >= RULES.PEAK_START_MIN && reqMin <= RULES.PEAK_END_MIN;
-      const proj = slot.occupied + (totalPeople || 0);
-      result.faixa_pico = inPeak;
-      result.ocupacao_atual_janela_1h = slot.occupied;
-      result.grupos_na_janela_1h = slot.groupsCount;
-      result.grupos_pax_indefinido_janela = slot.unknownPaxGroups;
-      result.reembarques_na_janela = slot.reembarqueCount;
-      result.vagas_restantes_salao = Math.max(0, capacidadeTotal - slot.occupied);
-      result.projecao_com_grupo = proj;
-
-      if (proj > capacidadeTotal) {
-        result.disponivel = false;
-        result.alta_ocupacao_pico = inPeak;
-        result.nivel = "lotado";
-      } else if (inPeak && (slot.occupied >= 120 || proj > limiteContencaoPico)) {
-        result.disponivel = false;
-        result.alta_ocupacao_pico = true;
-        result.nivel = "contencao_pico";
-      } else {
-        result.disponivel = true;
-        result.alta_ocupacao_pico = false;
-        result.nivel = inPeak ? "disponivel_pico_atencao" : "disponivel";
-      }
-    }
-
-    return result;
-  }
-
-  // =========================================================================
-  // UNIFIED API LAYER (Local Server -> Supabase | Direct Browser -> Supabase)
-  // =========================================================================
-  function buildLocalApiHeaders(extra = {}) {
-    const key = getActivePublishableKey();
-    return key ? { "x-supabase-key": key, ...extra } : { ...extra };
-  }
-
-  async function apiGetBookings() {
-    await ensureSupabaseConfig();
+    // 1) Tenta /api/chat no servidor local (quando rodando via server.ps1)
     if (!useDirectSupabase) {
       try {
-        const res = await fetch("/api/agendamentos", {
-          cache: "no-store",
-          headers: buildLocalApiHeaders()
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
         });
         if (res.ok) {
           const data = await res.json();
-          if (data && data.ok) return data;
+          if (data && data.ok && data.reply) return data.reply;
         } else if (res.status === 404) {
           useDirectSupabase = true;
+        } else if (res.status === 503) {
+          geminiUnavailable = true;
+          return null;
         }
       } catch (_) {
         useDirectSupabase = true;
       }
     }
-    return fetchDirectSupabaseSnapshot();
+
+    // 2) Chama a Supabase Edge Function (chat-tiole) diretamente do navegador (GitHub Pages)
+    const fnUrl = sbConfig.chatFunctionUrl || SUPABASE_DEFAULTS.chatFunctionUrl;
+    if (!fnUrl) return null;
+
+    try {
+      const res = await fetch(fnUrl, {
+        method: "POST",
+        headers: buildSupabaseHeaders(sbConfig.publishableKey, { "Content-Type": "application/json" }),
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok && data.reply) return data.reply;
+      } else if (res.status === 404 || res.status === 503) {
+        geminiUnavailable = true;
+      }
+    } catch (_) {}
+
+    return null;
   }
 
   async function apiCheckAvailability(dateBR, timeHHMM = "", totalPeople = 0) {
     await ensureSupabaseConfig();
+
     if (!useDirectSupabase) {
       try {
         const params = new URLSearchParams();
         if (dateBR) params.set("data", dateBR);
         if (timeHHMM) params.set("horario", timeHHMM);
         if (totalPeople > 0) params.set("pessoas", String(totalPeople));
-        const res = await fetch(`/api/disponibilidade?${params.toString()}`, {
-          cache: "no-store",
-          headers: buildLocalApiHeaders()
-        });
+        const res = await fetch(`/api/disponibilidade?${params.toString()}`, { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
           if (data && data.ok) return data;
@@ -739,71 +462,35 @@
 
     const normDate = normalizeDateBR(dateBR);
     const info = getDateInfo(normDate);
-    if (!info.valid) return { ok: false, erro: "Data inválida. Use o formato DD/MM/AAAA." };
+    if (!info.valid) return { ok: false, erro: "Data inválida." };
 
-    const rawRows = await supabaseRestFetch(
-      "GET",
-      `select=*&data_evento=eq.${info.iso}&cancelado=eq.false&order=horario_inicio_min.asc.nullslast,id.asc`
-    );
-    const rows = Array.isArray(rawRows) ? rawRows.map(normalizeDbRow) : [];
-    return computeAvailabilityFromRows(rows, normDate, timeHHMM, totalPeople);
-  }
+    const reqMin = timeHHMM ? timeToMinutes(timeHHMM) : null;
+    const rpcBody = {
+      p_data: info.iso,
+      p_horario_min: (reqMin !== null && reqMin >= 0) ? reqMin : null,
+      p_pessoas: Math.max(0, Number(totalPeople) || 0)
+    };
 
-  async function apiSearchBookings({ q = "", data = "", aba = "" } = {}) {
-    await ensureSupabaseConfig();
-    if (!useDirectSupabase) {
-      try {
-        const params = new URLSearchParams();
-        if (q) params.set("q", q);
-        if (data) params.set("data", data);
-        if (aba) params.set("aba", aba);
-        const res = await fetch(`/api/consultar?${params.toString()}`, {
-          cache: "no-store",
-          headers: buildLocalApiHeaders()
-        });
-        if (res.ok) {
-          const json = await res.json();
-          if (json && json.ok) return json;
-        } else if (res.status === 404) {
-          useDirectSupabase = true;
-        }
-      } catch (_) {
-        useDirectSupabase = true;
-      }
-    }
-
-    const snap = await fetchDirectSupabaseSnapshot();
-    const qNorm = normalizeText(q);
-    const dateBR = data ? normalizeDateBR(data) : "";
-    const abaNorm = normalizeText(aba);
-
-    const matched = snap.agendamentos.filter((r) => {
-      if (dateBR && r.Data !== dateBR) return false;
-      if (abaNorm && normalizeText(r.Aba) !== abaNorm) return false;
-      if (qNorm) {
-        const hay = normalizeText(`${r.Data} ${r.Horario} ${r.Responsavel_Grupo} ${r.Servico} ${r.Status} ${r.Observacoes} ${r.Aba}`);
-        return hay.includes(qNorm);
-      }
-      return true;
+    const res = await fetch(`${sbConfig.supabaseUrl}/rest/v1/rpc/verificar_disponibilidade`, {
+      method: "POST",
+      headers: buildSupabaseHeaders(sbConfig.publishableKey, { "Content-Type": "application/json" }),
+      body: JSON.stringify(rpcBody)
     });
 
-    return {
-      ok: true,
-      fonte: "supabase",
-      synced_at: snap.synced_at,
-      dashboard_url: snap.dashboard_url,
-      total_encontrado: matched.length,
-      agendamentos: matched
-    };
+    if (!res.ok) {
+      throw new Error(`Erro ao verificar disponibilidade (${res.status}).`);
+    }
+    return await res.json();
   }
 
   async function apiSaveBooking(payload) {
     await ensureSupabaseConfig();
+
     if (!useDirectSupabase) {
       try {
         const res = await fetch("/api/agendamentos", {
           method: "POST",
-          headers: buildLocalApiHeaders({ "Content-Type": "application/json" }),
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
         if (res.ok) return await res.json();
@@ -834,8 +521,9 @@
     const servico = payload.servico || "Almoço";
     const reembarque = payload.reembarque || "?";
     const status = payload.status || "Aguardando confirmação";
+    const protocolo = generateProtocolCode();
 
-    const obsParts = [];
+    const obsParts = [`Protocolo: ${protocolo}`];
     if (payload.forma_pagamento) {
       obsParts.push(payload.forma_pagamento + (payload.valor_estimado_adultos ? ` (est. ${payload.valor_estimado_adultos})` : ""));
     }
@@ -866,162 +554,24 @@
       origem: "whatsapp_ia"
     };
 
-    const inserted = await supabaseRestFetch("POST", "", insertRow, { Prefer: "return=representation" });
-    const rowObj = Array.isArray(inserted) ? inserted[0] : inserted;
-    const normalized = normalizeDbRow(rowObj);
+    // Usa Prefer: return=minimal para gravar sem necessitar permissão de SELECT para anon
+    const res = await fetch(`${sbConfig.supabaseUrl}/rest/v1/${sbConfig.tableName}`, {
+      method: "POST",
+      headers: buildSupabaseHeaders(sbConfig.publishableKey, {
+        "Content-Type": "application/json",
+        Prefer: "return=minimal"
+      }),
+      body: JSON.stringify(insertRow)
+    });
+
+    if (!res.ok) {
+      throw new Error(`Erro ao registrar solicitação (${res.status}).`);
+    }
 
     return {
       ok: true,
-      gravado_supabase: true,
-      aba: targetAba,
-      agendamento: normalized
+      protocolo
     };
-  }
-
-  function escapeCsvCell(val) {
-    const s = String(val == null ? "" : val).replace(/\r?\n/g, " ");
-    if (s.includes(",") || s.includes('"')) return '"' + s.replace(/"/g, '""') + '"';
-    return s;
-  }
-
-  async function triggerCsvDownload() {
-    if (!useDirectSupabase && !localStorage.getItem(PUBLISHABLE_KEY_STORAGE)) {
-      window.location.href = "/api/csv";
-      return;
-    }
-    try {
-      const snap = await apiGetBookings();
-      const header = "ID,Aba,Data,Horário,Responsável / Grupo,Serviço,Pagantes (Pax),Crianças,Cortesias,Reembarque,Status,Observações";
-      const lines = (snap.agendamentos || []).map((r) => [
-        r.ID, r.Aba, r.Data, r.Horario, r.Responsavel_Grupo, r.Servico,
-        r.Pagantes_Pax, r.Criancas, r.Cortesias, r.Reembarque, r.Status, r.Observacoes
-      ].map(escapeCsvCell).join(","));
-      const csv = "\uFEFF" + header + "\r\n" + lines.join("\r\n") + "\r\n";
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "Agendamentos Rancho do Tio Le (Supabase).csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      showToast("Configure a Publishable key do Supabase para exportar os agendamentos.");
-    }
-  }
-
-  // =========================================================================
-  // LIVE SUPABASE DRAWER RENDERING
-  // =========================================================================
-  function renderDrawerTabs(snap) {
-    if (!el.sheetTabsBar) return;
-    const abas = Array.isArray(snap.abas) ? snap.abas : [];
-    const totalCount = (snap.agendamentos || []).length;
-
-    const pills = [{ key: "ALL", label: `Todas (${totalCount})` }];
-    abas.forEach((a) => {
-      pills.push({ key: a.name, label: `${a.name} (${a.registros})` });
-    });
-
-    el.sheetTabsBar.innerHTML = "";
-    pills.forEach((p) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `wa-tab-pill${activeDrawerTab === p.key ? " active" : ""}`;
-      btn.textContent = p.label;
-      btn.addEventListener("click", () => {
-        activeDrawerTab = p.key;
-        renderDrawerList(lastRenderedSnapshot);
-      });
-      el.sheetTabsBar.appendChild(btn);
-    });
-  }
-
-  function renderDrawerList(snap) {
-    if (!snap) return;
-    renderDrawerTabs(snap);
-
-    const allRows = Array.isArray(snap.agendamentos) ? snap.agendamentos : [];
-    const qNorm = normalizeText(drawerSearchTerm);
-
-    const filtered = allRows.filter((row) => {
-      if (activeDrawerTab !== "ALL" && row.Aba !== activeDrawerTab) return false;
-      if (qNorm) {
-        const hay = normalizeText(`${row.ID} ${row.Data} ${row.Horario} ${row.Responsavel_Grupo} ${row.Servico} ${row.Status} ${row.Observacoes} ${row.Aba} ${row.Reembarque}`);
-        return hay.includes(qNorm);
-      }
-      return true;
-    });
-
-    const activeRows = filtered.filter((r) => !r.Cancelado);
-    const totalPax = activeRows.reduce((acc, r) => acc + (Number(r.Pagantes_Num) || 0), 0);
-
-    el.csvStats.textContent =
-      `Supabase ao vivo (${snap.synced_at || nowTimeStr()}) • ` +
-      `${activeRows.length} ativo(s) / ${filtered.length} total • ` +
-      `${totalPax.toLocaleString("pt-BR")} pagantes`;
-
-    el.csvList.innerHTML = "";
-
-    if (filtered.length === 0) {
-      el.csvList.innerHTML = `<div class="wa-csv-meta">Nenhum agendamento encontrado para este filtro no Supabase.</div>`;
-      return;
-    }
-
-    filtered.forEach((row) => {
-      const card = document.createElement("div");
-      card.className = `wa-csv-card${row.Cancelado ? " is-cancelled" : ""}${row.Origem === "whatsapp_ia" ? " is-pending" : ""}`;
-
-      const statusLower = normalizeText(row.Status);
-      let badgeClass = "info";
-      if (row.Cancelado) badgeClass = "cancel";
-      else if (statusLower.includes("confirmado") || statusLower.includes("contrato")) badgeClass = "ok";
-      else if (statusLower.includes("aguardando") || statusLower.includes("analise") || statusLower.includes("pico") || statusLower.includes("excecao")) {
-        badgeClass = "warn";
-      }
-
-      const reembLabel = row.Reembarque === "S" ? "Sim" : row.Reembarque === "N" ? "Não" : row.Reembarque;
-      const paxLabel = row.Pax_Indefinido ? "A confirmar (?)" : `${row.Pagantes_Pax} pax`;
-
-      card.innerHTML = `
-        <div class="wa-csv-card-top">
-          <span class="wa-csv-id">${escapeHtml(row.Data)} • ${escapeHtml(row.Horario)}</span>
-          <span class="wa-csv-status ${badgeClass}">${escapeHtml(row.Status)}</span>
-        </div>
-        <div class="wa-csv-title">
-          <strong>${escapeHtml(row.Responsavel_Grupo)}</strong>
-          <span class="wa-aba-tag">${escapeHtml(row.Aba)}</span>
-        </div>
-        <div class="wa-csv-meta">${escapeHtml(row.Servico)} • <strong>${escapeHtml(paxLabel)}</strong> • Reembarque: ${escapeHtml(reembLabel)}</div>
-        ${row.Observacoes ? `<div class="wa-csv-meta wa-csv-obs">${escapeHtml(row.Observacoes)}</div>` : ""}
-      `;
-
-      el.csvList.appendChild(card);
-    });
-  }
-
-  async function refreshCsvDrawer() {
-    try {
-      el.csvStats.textContent = "Sincronizando dados ao vivo com o Supabase...";
-      const data = await apiGetBookings();
-      lastRenderedSnapshot = data;
-      if (el.btnOpenSheetDrawer && data.dashboard_url) {
-        el.btnOpenSheetDrawer.href = data.dashboard_url;
-      }
-      renderDrawerList(data);
-    } catch (err) {
-      console.error(err);
-      hideTypingIndicator();
-      if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
-        el.csvStats.textContent = "Aguardando Publishable key do Supabase (sb_publishable_...).";
-        el.csvList.innerHTML = `<div class="wa-csv-meta">Cole a chave pública <strong>Publishable key</strong> do projeto <code>dfvqawrcpdfpcosczcql</code> na seção <strong>Conexão Supabase</strong> abaixo (ou em <code>supabase-config.json</code>) e clique em <strong>Salvar</strong>.</div>`;
-        if (el.supabaseKeyDetails) el.supabaseKeyDetails.open = true;
-      } else {
-        el.csvStats.textContent = "Não foi possível conectar ao Supabase no momento.";
-        el.csvList.innerHTML = `<div class="wa-csv-meta">Verifique a conexão e a chave pública configurada, depois clique em <strong>Atualizar</strong>.</div>`;
-      }
-    }
   }
 
   // =========================================================================
@@ -1116,7 +666,7 @@
       dt.setDate(dt.getDate() + 1);
       return formatDateBR(dt);
     }
-    if (/\bhoje\b/.test(n) && (state.expectingField === "data_evento" || /\b(reservar|vaga|disponi|horario|almoco|grupo|hoje as|agenda|planilha|supabase)\b/.test(n))) {
+    if (/\bhoje\b/.test(n) && (state.expectingField === "data_evento" || /\b(reservar|vaga|disponi|horario|almoco|grupo|hoje as)\b/.test(n))) {
       return formatDateBR(today);
     }
 
@@ -1140,18 +690,6 @@
     }
 
     return null;
-  }
-
-  function extractMonthTabQuery(raw) {
-    const n = normalizeText(raw);
-    const m = n.match(/\b(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?:\s+(?:de\s+)?(202[6-9]|2030))?\b/);
-    if (!m) return null;
-    const monthNum = MONTHS_MAP[m[1]];
-    if (!monthNum) return null;
-    const today = getTodayRef();
-    let year = m[2] ? parseInt(m[2], 10) : today.getFullYear();
-    if (!m[2] && monthNum < (today.getMonth() + 1)) year += 1;
-    return `${MONTHS_PT_UPPER[monthNum - 1]} ${year}`;
   }
 
   function extractTime(raw) {
@@ -1356,136 +894,50 @@
   }
 
   // =========================================================================
-  // DIRECT SUPABASE QUERY / CONSULTATION DETECTOR
+  // PRIVACY GUARD — BLOQUEIA INFORMAÇÕES PRIVILEGIADAS / INTERNAS PARA CLIENTES
   // =========================================================================
-  function detectDirectDbQuery(raw) {
+  function detectPrivilegedInfoRequest(raw) {
     const n = normalizeText(raw);
-    const wantsNewBooking = /\b(quero reservar|gostaria de reservar|fazer uma reserva|fazer reserva|agendar um grupo|reservar para|novo agendamento|nova reserva|cotar|orcamento)\b/.test(n);
-    if (wantsNewBooking) return null;
 
-    const isLookupVerb = /\b(consultar|consulta|ver|listar|lista|mostrar|buscar|busca|procurar|checar|verificar|status|quais|quantos|quantas|resumo)\b/.test(n);
-    const isDbTopic = /\b(reserva|reservas|agendamento|agendamentos|planilha|agenda|supabase|banco|grupos agendados|programacao)\b/.test(n);
+    // Perguntas sobre quantidade de reservas/grupos/pessoas agendadas, lotação exata ou vagas restantes
+    const asksCountsOrOccupancy =
+      /\bquantas?\s+(?:reservas?|agendamentos?|excursoes?|vagas?\s+(?:restam|sobram|restantes|livres|tem)|mesas?\s+(?:reservadas?|ocupadas?)|pessoas?\s+(?:ja|estao|tem|vao|agendadas?|reservadas?))\b/.test(n) ||
+      /\bquantos?\s+(?:grupos?|onibus|agendamentos?|clientes?|pagantes?|pax|lugares?\s+(?:ocupados?|restam|sobram|livres)|pessoas?\s+(?:ja|estao|agendadas?))\b/.test(n) ||
+      /\b(?:qual|como esta|me diga|me passa|informa)\s+(?:a\s+|o\s+)?(?:lotacao|ocupacao|movimento|numero de reservas|total de reservas|total de grupos|total de pax|total de pagantes)\b/.test(n) ||
+      /\b(?:tem\s+muitas?\s+reservas?|tem\s+muitos?\s+grupos?|esta\s+muito\s+cheio|esta\s+lotado\s+(?:hoje|amanha|sabado|domingo))\b/.test(n);
 
-    if (!isLookupVerb || !isDbTopic) return null;
+    // Pedidos de listagem, consulta de agenda interna, planilha, banco ou dados de terceiros
+    const asksListOrOthers =
+      /\b(?:quais|lista|listar|mostrar|mostra|ver|consultar|consulta|resumo|puxar|enviar|passar)\s+(?:as\s+|os\s+|a\s+|o\s+)?(?:reservas?|agendamentos?|grupos?\s+agendados?|agenda|planilha|programacao|banco|supabase|dados)\b/.test(n) ||
+      /\b(?:quem\s+(?:ja\s+)?(?:reservou|agendou|vai|esta\s+agendado|pagou))\b/.test(n) ||
+      /\b(?:status|consultar|ver|buscar|procurar|checar|verificar)\s+(?:da\s+|do\s+|a\s+|o\s+)?(?:reserva|agendamento)\b/.test(n) ||
+      /\b(?:planilha\s+de\s+agendamentos?|dados\s+internos?|faturamento|receita|quanto\s+fatur|sinal\s+pago\s+por|lista\s+de\s+clientes?)\b/.test(n);
 
-    const dateFound = extractDate(raw);
-    const monthTab = !dateFound ? extractMonthTabQuery(raw) : null;
+    if (!asksCountsOrOccupancy && !asksListOrOthers) return null;
 
-    let nameQuery = "";
-    const nameMatch = raw.match(/(?:reserva|reservas|agendamento|agendamentos|grupo)\s+(?:de|da|do|das|dos|pelo|pela)\s+([A-Za-zÀ-ú0-9'\s.&/-]{2,45})/i)
-      || raw.match(/(?:reserva|reservas|agendamento|agendamentos)\s+(?!(?:de|da|do|das|dos|em|no|na|para|dia|hoje|amanha|tem|com)\b)([A-Za-zÀ-ú0-9'\s.&/-]{2,45})/i);
+    // Permite quando o cliente está claramente pedindo para RESERVAR o próprio grupo com dados (ex.: "quero reservar para 40 pessoas amanhã")
+    const isOwnNewBookingIntent =
+      /\b(quero reservar|gostaria de reservar|fazer uma reserva|fazer reserva|agendar um grupo|reservar para meu grupo|reservar para um grupo)\b/.test(n) &&
+      !asksCountsOrOccupancy;
 
-    if (nameMatch) {
-      let candidate = nameMatch[1].trim()
-        .replace(/\b(no|na|para|em|dia|da planilha|na planilha|planilha|agenda|supabase|banco|janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|202[6-9]|2030|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b.*$/i, "")
-        .replace(/[?!.,;:]+$/g, "")
-        .trim();
-      const candNorm = normalizeText(candidate);
-      const stopWords = new Set([
-        "planilha", "agenda", "reservas", "reserva", "agendamentos", "agendamento",
-        "grupos", "grupo", "dia", "hoje", "amanha", "mes", "disponibilidade",
-        "vagas", "horarios", "horario", "dados", "todos", "todas", "supabase", "banco",
-        "janeiro", "fevereiro", "marco", "abril", "maio", "junho",
-        "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"
-      ]);
-      if (candidate.length >= 2 && !stopWords.has(candNorm) && !/^\d+$/.test(candNorm)) {
-        nameQuery = candidate;
-      }
-    }
+    if (isOwnNewBookingIntent) return null;
 
-    if (nameQuery) return { type: "by_name", q: nameQuery, date: dateFound, aba: monthTab };
-    if (dateFound) return { type: "by_date", date: dateFound };
-    if (monthTab) return { type: "by_month", aba: monthTab };
-    return { type: "overview" };
+    return {
+      asksExistingLookup: /\b(minha reserva|meu agendamento|status|consultar|ver|buscar|verificar)\s+(?:da\s+|do\s+|a\s+|o\s+|minha\s+|meu\s+)?(?:reserva|agendamento)\b/.test(n)
+    };
   }
 
-  async function runDirectDbQuery(queryInfo) {
-    if (queryInfo.type === "by_name") {
-      const res = await apiSearchBookings({
-        q: queryInfo.q,
-        data: queryInfo.date || "",
-        aba: queryInfo.aba || ""
-      });
-      const list = res.agendamentos || [];
-      if (list.length === 0) {
-        return (
-          `Consultei o nosso banco de agendamentos no *Supabase* agora, mas não encontrei nenhum registro com *"${queryInfo.q}"*` +
-          (queryInfo.date ? ` para o dia *${queryInfo.date}*` : "") +
-          `.\n\nVocê pode me passar outra parte do nome do responsável/agência ou a *data exata* (DD/MM/AAAA) para eu verificar novamente?`
-        );
-      }
-
-      const lines = list.slice(0, 8).map((r) => {
-        const reemb = r.Reembarque === "S" ? "Sim" : r.Reembarque === "N" ? "Não" : r.Reembarque;
-        const pax = r.Pax_Indefinido ? "A confirmar (?)" : `${r.Pagantes_Pax} pagantes`;
-        return (
-          `• *${r.Data}* às *${r.Horario}* — *${r.Responsavel_Grupo}* _(${r.ID})_\n` +
-          `  _${r.Servico} • ${pax} • Reembarque: ${reemb} • Status: ${r.Status} (${r.Aba})_` +
-          (r.Observacoes ? `\n  Obs.: ${r.Observacoes.slice(0, 180)}${r.Observacoes.length > 180 ? "..." : ""}` : "")
-        );
-      });
-
-      const extra = list.length > 8 ? `\n\n_Mostrando 8 de ${list.length} registros. Você pode ver todos clicando no nome do restaurante no topo._` : "";
+  function buildPrivilegedInfoRefusal(info) {
+    if (info && info.asksExistingLookup) {
       return (
-        `📋 Consultei nossa base *Supabase* ao vivo e encontrei *${list.length} registro(s)* para *"${queryInfo.q}"*:\n\n` +
-        lines.join("\n\n") +
-        extra
+        `Por segurança e privacidade, não consultamos nem informamos dados de reservas já cadastradas ou da nossa agenda interna por este canal. 😊\n\n` +
+        `Para confirmar ou ajustar uma reserva que você já possui, nossa equipe *Comercial* faz esse atendimento diretamente pelo contato cadastrado.\n\n` +
+        `Se quiser solicitar uma *nova reserva para grupo* ou tirar dúvidas sobre o restaurante, é só me falar!`
       );
     }
-
-    if (queryInfo.type === "by_date") {
-      const avail = await apiCheckAvailability(queryInfo.date, "", 0);
-      if (!avail || !avail.ok) {
-        return `Não consegui interpretar a data informada. Pode enviar no formato *DD/MM/AAAA* (ex.: 19/12/2026)?`;
-      }
-      const reservas = avail.reservas_no_dia || [];
-      const dataLabel = `*${avail.data}* (${avail.dia_semana})`;
-      if (reservas.length === 0) {
-        return (
-          `📅 Consultei nossa base *Supabase* ao vivo para ${dataLabel} _(${avail.aba_mes})_:\n\n` +
-          `Não há grupos agendados nesse dia até o momento! Horários livres de *11h00 até 15h20* _(lembrando que a faixa de pico é de 12h00 às 14h00)_.`
-        );
-      }
-
-      const lines = reservas.slice(0, 14).map((r) => {
-        const pax = r.pax_raw === "?" ? "pax a confirmar" : `${r.pax_raw} pax`;
-        const reemb = r.reembarque === "S" ? " • Reembarque: Sim" : r.reembarque === "N" ? " • Sem reembarque" : "";
-        return `• *${r.horario}* — ${r.grupo} (${r.servico}, *${pax}*${reemb}) — _${r.status}_`;
-      });
-      const extra = reservas.length > 14 ? `\n_... e mais ${reservas.length - 14} grupo(s) no painel lateral._` : "";
-      const foraPico = (avail.horarios_fora_pico || []).map(formatTimeBR);
-
-      return (
-        `📅 Consultei nossa base *Supabase* ao vivo para ${dataLabel} _(${avail.aba_mes})_:\n` +
-        `Total ativo no dia: *${reservas.length} grupo(s)* | *${avail.total_pax_no_dia} pagantes confirmados*` +
-        (avail.grupos_sem_horario_no_dia > 0 ? ` _(${avail.grupos_sem_horario_no_dia} grupo(s) ainda sem horário definido)_` : "") +
-        `\n\n${lines.join("\n")}${extra}` +
-        (foraPico.length > 0 ? `\n\nHorários fora do pico com melhor fluidez no salão: *${foraPico.join(", ")}*.` : "")
-      );
-    }
-
-    if (queryInfo.type === "by_month") {
-      const res = await apiSearchBookings({ aba: queryInfo.aba });
-      const active = (res.agendamentos || []).filter((r) => !r.Cancelado);
-      if (active.length === 0) {
-        return `📅 Consultei nossa base *Supabase* para *${queryInfo.aba}* e não há agendamentos ativos cadastrados nesse mês até o momento.`;
-      }
-      const totalPax = active.reduce((acc, r) => acc + (Number(r.Pagantes_Num) || 0), 0);
-      const lines = active.slice(0, 12).map((r) => `• *${r.Data}* (${r.Horario}) — ${r.Responsavel_Grupo} — *${r.Pagantes_Pax} pax* _(${r.Status})_`);
-      const extra = active.length > 12 ? `\n_... e mais ${active.length - 12} agendamento(s) visíveis no painel lateral._` : "";
-      return (
-        `📋 Resumo ao vivo de *${queryInfo.aba}* no *Supabase*:\n` +
-        `*${active.length} grupo(s) ativo(s)* • *${totalPax.toLocaleString("pt-BR")} pagantes*\n\n` +
-        lines.join("\n") + extra
-      );
-    }
-
-    const snap = await apiGetBookings();
-    const abasLines = (snap.abas || []).map((a) => `• *${a.name}:* ${a.registros} registro(s) • ${Number(a.pax_ativos || 0).toLocaleString("pt-BR")} pagantes ativos`);
     return (
-      `📊 Consultei nossa base *Supabase* ao vivo agora _(${snap.synced_at})_:\n\n` +
-      abasLines.join("\n") +
-      `\n\nSe quiser consultar uma *data específica*, um *mês* ou o *nome de um grupo*, é só me mandar por aqui — ou abrir a agenda completa clicando no nome do restaurante no topo! 😊`
+      `Por política de privacidade e organização interna, não informamos a quantidade de reservas, ocupação do salão ou dados de outros grupos agendados. 😊\n\n` +
+      `Mas posso verificar a disponibilidade para o *seu* atendimento! Você está planejando uma visita em família ou quer ver disponibilidade para um *grupo/excursão*? Se for grupo, é só me informar a *data*, o *horário previsto de chegada* (até 15h20) e a *quantidade de pessoas*.`
     );
   }
 
@@ -1505,7 +957,7 @@
       asksPrices: /\b(preco|precos|valor|valores|tabela|tarifa|quanto custa|quanto e|orcamento|cotacao)\b/.test(n),
       asksHoursOrCapacity: /\b(horario|funciona|abre|fecha|ate que horas|capacidade|quantos lugares|tempo|permanencia)\b/.test(n),
       mentionsCityTour: /\b(city\s*tour|passeio|teleferico|horto|capivari|trem|maria fumaca|horario marcado|roteiro)\b/.test(n),
-      asksAvailability: /\b(disponib|vaga|vagas|livre|livres|agenda|lotado|tem vaga|tem horario|quais horarios|quais datas|consultar)\b/.test(n),
+      asksAvailability: /\b(disponib|vaga|vagas|livre|livres|tem vaga|tem horario|quais horarios|quais datas|conseguem atender)\b/.test(n),
       mentions2027: /\b2027\b/.test(n),
       isAffirmative: /^(sim|s|claro|pode|pode sim|confirmo|confirmado|fechado|ok|beleza|perfeito|esta certo|ta certo|tudo certo|isso|isso mesmo|com certeza|manda ver|pode registrar|pode enviar)[\s!.,😊🤝👍]*$/i.test(n),
       isNegative: /^(nao|n|ainda nao|espera|calma|quero alterar|mudar|corrigir|cancelar)[\s!.,]*$/i.test(n)
@@ -1513,12 +965,12 @@
   }
 
   // =========================================================================
-  // MESSAGE BUILDERS
+  // MESSAGE BUILDERS (ZERO PRIVILEGED / INTERNAL DATA EXPOSED TO CLIENTS)
   // =========================================================================
   function buildWelcomeMessage() {
     return (
       `Olá! Tudo bem? Seja muito bem-vindo(a) ao *Restaurante Rancho do Tio Lé*, aqui em Campos do Jordão! 😊\n\n` +
-      `Como posso te ajudar hoje? Você está planejando uma visita em família, quer reservar para um grupo/excursão ou gostaria de consultar algum agendamento?`
+      `Como posso te ajudar hoje? Você está planejando uma visita em família ou seria uma reserva para grupo ou excursão?`
     );
   }
 
@@ -1539,7 +991,7 @@
     if (is2027) {
       return (
         `Para datas a partir de *01/01/2027*, a nossa tabela tarifária está em atualização e os valores estão sujeitos a reajuste — por isso não podemos garantir as tarifas de 2026 para 2027.\n\n` +
-        `Mesmo assim, já posso coletar todos os dados do seu grupo, consultar nossa agenda no Supabase e encaminhar para o nosso time comercial te enviar a cotação vigente de 2027! 🤝`
+        `Mesmo assim, já posso coletar todos os dados do seu grupo, verificar a disponibilidade para vocês e encaminhar para o nosso time comercial te enviar a cotação vigente de 2027! 🤝`
       );
     }
     return (
@@ -1568,22 +1020,10 @@
       const sugestoes = (avail.horarios_sugeridos || []).slice(-4).map(formatTimeBR).join(", ");
       parts.push(
         `⏰ Sobre o horário *${formatTimeBR(avail.horario_solicitado)}*: o último horário permitido para chegada de grupos é *15h20*, pois encerramos o atendimento às *15h30*.\n` +
-        (sugestoes ? `Consultei nossa agenda no Supabase para ${dataLabel} e temos opções antes do limite, como: *${sugestoes}*. Qual horário ficaria melhor para vocês?` : `Qual horário até *15h20* ficaria melhor para o grupo?`)
+        (sugestoes ? `Para ${dataLabel}, temos opções de chegada antes do limite como: *${sugestoes}*. Qual horário ficaria melhor para vocês?` : `Qual horário até *15h20* ficaria melhor para o grupo?`)
       );
       return parts.join("\n\n");
     }
-
-    const extraNotes = [];
-    if (avail.grupos_pax_indefinido_janela > 0) {
-      extraNotes.push(`${avail.grupos_pax_indefinido_janela} grupo(s) nessa janela ainda estão com quantidade de pessoas a confirmar`);
-    }
-    if (avail.grupos_sem_horario_no_dia > 0) {
-      extraNotes.push(`${avail.grupos_sem_horario_no_dia} grupo(s) no dia (${avail.pessoas_sem_horario_no_dia} pax) ainda estão com horário a definir`);
-    }
-    if (avail.reembarques_na_janela > 0) {
-      extraNotes.push(`já existe(m) ${avail.reembarques_na_janela} grupo(s) com reembarque nessa janela — vaga de embarque sujeita à validação do Salão`);
-    }
-    const obsComplemento = extraNotes.length > 0 ? `\n_Observação da agenda: ${extraNotes.join("; ")}._` : "";
 
     if (avail.nivel === "lotado" || avail.nivel === "contencao_pico") {
       const altList = (avail.horarios_fora_pico && avail.horarios_fora_pico.length > 0
@@ -1593,19 +1033,23 @@
 
       if (avail.nivel === "contencao_pico") {
         parts.push(
-          `⚠️ Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*.\n` +
-          `Esse horário está na nossa *faixa de pico (12h00 às 14h00)* e já apresenta *alta ocupação / contenção* no salão (*${avail.ocupacao_atual_janela_1h} pagantes* já agendados nessa janela de 1h, dentro dos 250 lugares compartilhados com clientes avulsos). Por isso, *não posso prometer vaga* nesse horário agora.${obsComplemento}`
+          `⚠️ Dei uma olhadinha na nossa agenda para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*.\n` +
+          `Esse horário fica na nossa *faixa de maior movimento (12h00 às 14h00)* e já está bastante concorrido no salão. Por isso, *não consigo garantir vaga* nesse horário agora.`
         );
       } else {
         parts.push(
-          `⚠️ Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*: já há *${avail.ocupacao_atual_janela_1h} pagantes* programados nessa janela de 1 hora, ultrapassando nossa capacidade total de *250 lugares*.${obsComplemento}`
+          `⚠️ Dei uma olhadinha na nossa agenda para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, infelizmente, não temos mais disponibilidade para receber o grupo nesse horário.`
         );
       }
 
       if (altList.length > 0) {
         parts.push(
-          `Para garantir uma experiência mais tranquila ao grupo, na agenda temos horários mais livres como: *${altList.join(", ")}*.\n` +
-          `Você gostaria de ajustar para um desses horários, ou prefere que eu registre a solicitação no horário atual apenas para análise de encaixe pelo time Comercial e de Salão (sem garantia prévia)?`
+          `Para receber vocês com mais tranquilidade, temos horários disponíveis como: *${altList.join(", ")}*.\n` +
+          `Você gostaria de ajustar para um desses horários, ou prefere que eu encaminhe a solicitação no horário atual apenas para análise de encaixe do nosso time Comercial e de Salão (sem garantia prévia)?`
+        );
+      } else {
+        parts.push(
+          `Você teria alguma outra data ou horário alternativo para eu verificar para o seu grupo?`
         );
       }
       return parts.join("\n\n");
@@ -1614,28 +1058,24 @@
     if (avail.horario_solicitado) {
       if (avail.faixa_pico) {
         parts.push(
-          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, no momento, há disponibilidade preliminar (*${avail.ocupacao_atual_janela_1h} pagantes* agendados nessa janela). Como é *faixa de pico (12h00–14h00)*${avail.fim_de_semana ? " em fim de semana" : ""}, a confirmação definitiva fica sempre com o nosso time Comercial e de Salão.${obsComplemento}`
+          `Dei uma olhadinha aqui para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, a princípio, conseguimos analisar o atendimento do seu grupo! Como fica na nossa *faixa de maior movimento (12h00–14h00)*${avail.fim_de_semana ? " em fim de semana" : ""}, a confirmação definitiva fica sempre com o nosso time Comercial e de Salão.`
         );
       } else {
         parts.push(
-          `Ótima notícia! Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e o horário está com disponibilidade preliminar livre (*${avail.ocupacao_atual_janela_1h} lugares* ocupados nessa janela). 😊${obsComplemento}`
+          `Ótima notícia! Dei uma olhadinha aqui para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e temos disponibilidade preliminar para receber o seu grupo! 😊 _(A confirmação definitiva é sempre feita pelo nosso time Comercial e de Salão.)_`
         );
       }
     } else {
-      const bookedCount = (avail.reservas_no_dia || []).length;
       const foraPico = (avail.horarios_fora_pico || []).map(formatTimeBR);
       const todos = (avail.horarios_sugeridos || []).map(formatTimeBR);
-      if (bookedCount > 0) {
-        const comHorario = avail.reservas_no_dia.filter((r) => r.tem_horario);
-        const resumo = comHorario.slice(0, 8).map((r) => `${r.horario} (${r.pax_raw === "?" ? "?" : r.pax_raw + " pax"})`).join(", ");
-        const mais = comHorario.length > 8 ? ` e mais ${comHorario.length - 8}` : "";
+      const opcoes = foraPico.length > 0 ? foraPico : todos;
+      if (opcoes.length > 0) {
         parts.push(
-          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel}: já temos *${bookedCount} grupo(s)* na programação (*${avail.total_pax_no_dia} pagantes* no dia${resumo ? `: ${resumo}${mais}` : ""}).${obsComplemento}\n` +
-          `Horários com melhor fluidez no salão: *${(foraPico.length ? foraPico : todos).join(", ")}* _(lembrando que o último horário de chegada é *15h20*)_.`
+          `Dei uma olhadinha aqui para ${dataLabel}! Temos opções com melhor fluidez no salão como: *${opcoes.join(", ")}* _(lembrando que o último horário de chegada é *15h20* e o período mais movimentado costuma ser entre 12h00 e 14h00)_.`
         );
       } else {
         parts.push(
-          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} e o dia está bem tranquilo até o momento! Temos horários livres de *11h00 até 15h20* _(lembrando que a faixa de pico é entre 12h00 e 14h00)_.`
+          `Dei uma olhadinha aqui para ${dataLabel} e a agenda está bem concorrida para o porte do grupo. Qual horário vocês tinham em mente, ou teriam uma data alternativa para eu verificar?`
         );
       }
     }
@@ -1698,7 +1138,7 @@
     const has = (k) => keys.includes(k);
 
     if (has("data_evento") && has("horario_chegada") && has("pessoas")) {
-      return "Para eu já consultar nossa agenda de reservas, me conta para qual *data* e *horário* vocês estão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊";
+      return "Para eu já verificar a disponibilidade para vocês, me conta para qual *data* e *horário* estão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊";
     }
     if (has("data_evento") && has("horario_chegada")) {
       return "Para qual *data* e *horário* vocês estão planejando a chegada do grupo? _(Lembrando que recebemos grupos até às 15h20.)_";
@@ -1760,7 +1200,7 @@
     const obsText = b.observacoes.length > 0 ? `\n• *Observações:* ${b.observacoes.join(" | ")}` : "";
     const extraNotes = [];
     if (b.peakHoldRequested) {
-      extraNotes.push("_Atenção: solicitação em faixa de pico com alta ocupação — sujeita à análise de encaixe sem garantia prévia._");
+      extraNotes.push("_Atenção: solicitação em faixa de maior movimento — sujeita à análise de encaixe sem garantia prévia._");
     }
     if (b.hasException) {
       extraNotes.push("_Pedidos fora da política padrão (cortesias acima do teto ou condições especiais) serão submetidos à aprovação da gestão._");
@@ -1771,7 +1211,7 @@
       `• *Responsável:* ${b.nome_responsavel}\n` +
       `• *Agência / Grupo:* ${b.empresa_agencia}\n` +
       `• *Contato:* ${b.telefone_contato}\n` +
-      `• *Data:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} _(${getTabNameForDate(b.data_evento)})_\n` +
+      `• *Data:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""}\n` +
       `• *Horário previsto:* ${formatTimeBR(b.horario_chegada)}\n` +
       `• *Serviço:* ${b.servico}\n` +
       `• *Adultos pagantes:* ${b.adultos}\n` +
@@ -1783,7 +1223,7 @@
       `• *Estimativa adultos:* ${valorDisplay} _(bebidas e sobremesas à parte)_` +
       obsText +
       (extraNotes.length ? `\n\n${extraNotes.join("\n")}` : "") +
-      `\n\nPosso registrar essa solicitação automaticamente no nosso sistema e encaminhar para o time *Comercial e de Salão* confirmar em definitivo? 🤝`
+      `\n\nPosso registrar essa solicitação e encaminhar para o nosso time *Comercial e de Salão* confirmar em definitivo? 🤝`
     );
   }
 
@@ -1801,7 +1241,6 @@
     const n = normalizeText(text);
     const flags = detectSpecialRequests(text);
     const replies = [];
-    let didCheckDb = false;
 
     try {
       // 0. Voice/audio/attachments
@@ -1811,22 +1250,33 @@
         );
       }
 
-      // 0.5. Direct Supabase consultation / reading
+      // 0.5. PRIVACY GUARD — NUNCA expõe dados privilegiados/internos a clientes
       if (state.stage !== "confirm") {
-        const directQuery = detectDirectDbQuery(text);
-        if (directQuery) {
-          didCheckDb = true;
-          const queryReply = await runDirectDbQuery(directQuery);
-          replies.push(queryReply);
-          await botSay(replies, didCheckDb);
+        const privCheck = detectPrivilegedInfoRequest(text);
+        if (privCheck) {
+          const refusal = buildPrivilegedInfoRefusal(privCheck);
+          chatHistory.push({ role: "user", text });
+          chatHistory.push({ role: "model", text: refusal });
+          replies.push(refusal);
+          await botSay(replies);
           state.isProcessing = false;
           return;
         }
       }
 
+      // 0.75. GEMINI API (responde qualquer pergunta de forma natural com ferramentas reais do Supabase)
+      const geminiReply = await apiChatWithGemini(text);
+      if (geminiReply) {
+        chatHistory.push({ role: "user", text });
+        chatHistory.push({ role: "model", text: geminiReply });
+        await botSay([geminiReply]);
+        state.isProcessing = false;
+        return;
+      }
+
       // 1. Completed state restart / new inquiry
       if (state.stage === "completed") {
-        if (/\b(nova reserva|outro grupo|outro agendamento|mais um|consultar|outra data|preco|valor)\b/.test(n)) {
+        if (/\b(nova reserva|outro grupo|outro agendamento|mais um|outra data|preco|valor)\b/.test(n)) {
           const prevName = state.booking.nome_responsavel;
           const prevAgency = state.booking.empresa_agencia;
           const prevPhone = state.booking.telefone_contato;
@@ -1838,7 +1288,7 @@
           state.booking.telefone_contato = prevPhone;
         } else {
           replies.push(
-            `Se precisar consultar outra data, verificar algum agendamento ou fazer uma nova reserva de grupo, é só me chamar por aqui! Será um prazer receber vocês no Rancho do Tio Lé. 😊`
+            `Se precisar solicitar uma nova reserva de grupo ou tirar qualquer dúvida sobre o restaurante, é só me chamar por aqui! Será um prazer receber vocês no Rancho do Tio Lé. 😊`
           );
           await botSay(replies);
           state.isProcessing = false;
@@ -1879,7 +1329,6 @@
             status = "Aguardando reembarque";
           }
 
-          didCheckDb = true;
           const savedRes = await apiSaveBooking({
             tipo_cliente: b.tipo_cliente,
             nome_responsavel: b.nome_responsavel,
@@ -1898,19 +1347,17 @@
             status: status
           });
 
-          const protoId = savedRes && savedRes.agendamento ? savedRes.agendamento.ID : "SB-REGISTRADO";
-          const targetAba = (savedRes && savedRes.aba) || getTabNameForDate(b.data_evento);
-          await refreshCsvDrawer();
+          const protoCode = (savedRes && savedRes.protocolo) ? savedRes.protocolo : generateProtocolCode();
 
           replies.push(
-            `Prontinho! Sua solicitação foi gravada automaticamente na nossa base *Supabase* sob o código *${protoId}* (${targetAba}) e encaminhada ao nosso time *Comercial e de Salão*. ✅😊\n\n` +
+            `Prontinho! Já deixei sua solicitação registrada sob o protocolo *${protoCode}* e encaminhei tudo para o nosso time *Comercial e de Salão*. 😊\n\n` +
             `• *Status atual:* ${status}\n` +
             `• *Próximo passo:* Nossa equipe vai validar direitinho e entrar em contato pelo *${b.telefone_contato}* para a confirmação definitiva.\n\n` +
             `Só lembrando para o planejamento de vocês que o tempo médio de permanência no salão é de cerca de *1 hora* (podendo se estender um pouco se houver fila). Qualquer coisa que precisar, é só me chamar por aqui! 🤝`
           );
 
           state.stage = "completed";
-          await botSay(replies, didCheckDb);
+          await botSay(replies);
           state.isProcessing = false;
           return;
         } else if (flags.isNegative) {
@@ -2116,10 +1563,11 @@
         }
       }
 
-      // 6. REAL-TIME SUPABASE AVAILABILITY CHECK
+      // 6. REAL-TIME SAFE AVAILABILITY CHECK (NO PRIVILEGED DATA RETURNED)
+      let checkedAvailability = false;
       const timeToCheck = parsedTime || b.horario_chegada || "";
       if (b.data_evento && (dateOrTimeChanged || flags.asksAvailability || (parsedCounts.adultos !== null && b.horario_chegada))) {
-        didCheckDb = true;
+        checkedAvailability = true;
         const estPessoas = (b.adultos || 0) + (b.criancas || 0) + calcCourtesies(b.adultos || 0);
         const avail = await apiCheckAvailability(b.data_evento, timeToCheck, estPessoas);
 
@@ -2139,14 +1587,14 @@
 
           if (avail.nivel === "contencao_pico" && !b.peakHoldRequested) {
             state.expectingField = "horario_chegada";
-            await botSay(replies, didCheckDb);
+            await botSay(replies);
             state.isProcessing = false;
             return;
           }
 
           if (avail.bloqueio_horario_limite || avail.nivel === "lotado") {
             state.expectingField = "horario_chegada";
-            await botSay(replies, didCheckDb);
+            await botSay(replies);
             state.isProcessing = false;
             return;
           }
@@ -2166,8 +1614,7 @@
       // 7. Missing checklist items
       const missing = getMissingChecklistItems();
       if (missing.length === 0) {
-        if (!didCheckDb && b.data_evento && b.horario_chegada) {
-          didCheckDb = true;
+        if (!checkedAvailability && b.data_evento && b.horario_chegada) {
           const totalPax = (b.adultos || 0) + (b.criancas || 0) + calcCourtesies(b.adultos || 0);
           const avail = await apiCheckAvailability(b.data_evento, b.horario_chegada, totalPax);
           if (avail && avail.ok) {
@@ -2176,7 +1623,7 @@
               replies.push(buildAvailabilityFeedback(avail));
               if (avail.nivel === "lotado") b.horario_chegada = null;
               state.expectingField = "horario_chegada";
-              await botSay(replies, didCheckDb);
+              await botSay(replies);
               state.isProcessing = false;
               return;
             }
@@ -2192,20 +1639,15 @@
         }
       }
 
-      await botSay(replies, didCheckDb);
+      await botSay(replies);
     } catch (err) {
       console.error(err);
       hideTypingIndicator();
-      if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
-        await botSay(
-          `Ainda falta configurar a chave pública (*Publishable key* \`sb_publishable_...\`) do *Supabase* em *Dados do contato > Conexão Supabase* (ou em \`supabase-config.json\`) para consultar e salvar agendamentos ao vivo.`
-        );
-      } else {
-        await botSay(
-          `Desculpe, tive uma instabilidade momentânea ao comunicar com o banco *Supabase*. Pode tentar enviar novamente? 😊`
-        );
-      }
+      await botSay(
+        `Desculpe, tive uma instabilidade momentânea por aqui. Pode tentar enviar novamente em instantes? 😊`
+      );
     } finally {
+      hideTypingIndicator();
       state.isProcessing = false;
     }
   }
@@ -2257,52 +1699,10 @@
   function toggleDrawer(forceOpen) {
     const shouldOpen = typeof forceOpen === "boolean" ? forceOpen : !el.infoDrawer.classList.contains("open");
     el.infoDrawer.classList.toggle("open", shouldOpen);
-    if (shouldOpen) refreshCsvDrawer();
   }
 
-  el.btnOpenContactInfo.addEventListener("click", () => toggleDrawer(true));
-  el.btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
-  el.btnRefreshCsv.addEventListener("click", () => refreshCsvDrawer());
-
-  if (el.sheetSearchInput) {
-    el.sheetSearchInput.addEventListener("input", (e) => {
-      drawerSearchTerm = e.target.value || "";
-      renderDrawerList(lastRenderedSnapshot);
-    });
-  }
-
-  if (el.btnSaveSupabaseKey && el.supabaseKeyInput) {
-    el.btnSaveSupabaseKey.addEventListener("click", async () => {
-      const key = el.supabaseKeyInput.value.trim();
-      if (isUnsafePrivateKey(key)) {
-        showToast("Por segurança, não use chave secret/sbp_ aqui! Use apenas a Publishable key (sb_publishable_...).");
-        return;
-      }
-      localStorage.setItem(PUBLISHABLE_KEY_STORAGE, key);
-      sbConfig.publishableKey = key;
-      if (!useDirectSupabase) {
-        try {
-          await fetch("/api/config", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ publishableKey: key })
-          });
-        } catch (_) {}
-      }
-      updateSupabaseKeyStatusUI();
-      showToast(key ? "Publishable key salva! Sincronizando agendamentos do Supabase..." : "Chave removida.");
-      if (key) refreshCsvDrawer();
-    });
-  }
-
-  if (el.btnDownloadCsvDrawer) {
-    el.btnDownloadCsvDrawer.addEventListener("click", (e) => {
-      if (useDirectSupabase || localStorage.getItem(PUBLISHABLE_KEY_STORAGE)) {
-        e.preventDefault();
-        triggerCsvDownload();
-      }
-    });
-  }
+  if (el.btnOpenContactInfo) el.btnOpenContactInfo.addEventListener("click", () => toggleDrawer(true));
+  if (el.btnCloseDrawer) el.btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
 
   function toggleTheme() {
     document.body.classList.toggle("wa-dark");
@@ -2321,11 +1721,11 @@
     document.body.classList.add("wa-dark");
   }
 
-  ensureSupabaseConfig().then(() => {
-    refreshCsvDrawer();
-  });
+  ensureSupabaseConfig();
 
-  botSay(buildWelcomeMessage()).then(() => {
+  const initialWelcome = buildWelcomeMessage();
+  chatHistory.push({ role: "model", text: initialWelcome });
+  botSay(initialWelcome).then(() => {
     el.messageInput.focus();
   });
 })();

@@ -73,7 +73,7 @@
     <main class="wa-chat-pane">
       <!-- Chat Header -->
       <header class="wa-chat-header">
-        <div class="wa-chat-header-left" id="btnOpenContactInfo" role="button" tabindex="0" title="Ver dados do contato e agenda Supabase">
+        <div class="wa-chat-header-left" id="btnOpenContactInfo" role="button" tabindex="0" title="Dados do contato">
           <div class="wa-avatar-wrap wa-avatar-sm">
             <img src="1c5599f8-6f4b-46ee-ab46-5352d3889151.jfif" alt="Restaurante Rancho do Tio Lé" class="wa-avatar-img" />
           </div>
@@ -127,8 +127,8 @@
       </footer>
     </main>
 
-    <!-- RIGHT DRAWER: Contact Info & Live Supabase Schedule -->
-    <aside class="wa-info-drawer" id="infoDrawer" aria-label="Dados do contato e Agenda Supabase">
+    <!-- RIGHT DRAWER: Public Contact Info Only -->
+    <aside class="wa-info-drawer" id="infoDrawer" aria-label="Dados do contato">
       <header class="wa-drawer-header">
         <button type="button" class="wa-icon-btn" id="btnCloseDrawer" title="Fechar" aria-label="Fechar dados do contato">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -150,43 +150,8 @@
 
         <div class="wa-info-section">
           <span class="wa-info-label">Recado e funcionamento</span>
-          <p class="wa-info-text">Buffet à vontade no fogão à lenha. Atendimento até 15h30 • Último horário para chegada de grupos: 15h20 • Capacidade: 250 lugares.</p>
+          <p class="wa-info-text">Buffet à vontade no fogão à lenha. Atendimento até 15h30 • Último horário para chegada de grupos: 15h20.</p>
           <p class="wa-info-note">Atendimento exclusivo por texto digitado (sem áudio ou anexos).</p>
-        </div>
-
-        <div class="wa-info-section">
-          <div class="wa-csv-header">
-            <div>
-              <span class="wa-info-label">Banco conectado (Supabase ao vivo)</span>
-              <div class="wa-csv-filename">public.agendamentos • Rancho do Tio Lé</div>
-            </div>
-            <div class="wa-csv-actions">
-              <button type="button" class="wa-mini-btn" id="btnRefreshCsv" title="Sincronizar novamente com o Supabase">Atualizar</button>
-              <a href="https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/editor" target="_blank" rel="noopener noreferrer" class="wa-mini-btn wa-mini-btn-primary" id="btnOpenSheetDrawer">Abrir Supabase</a>
-            </div>
-          </div>
-
-          <div class="wa-csv-subactions">
-            <a href="/api/csv" class="wa-mini-btn" id="btnDownloadCsvDrawer" download="Agendamentos Rancho do Tio Le (Supabase).csv">Exportar CSV</a>
-          </div>
-
-          <div class="wa-sheet-search-wrap">
-            <input type="search" id="sheetSearchInput" class="wa-sheet-search" placeholder="Buscar por data, grupo, responsável ou status..." aria-label="Buscar agendamentos no Supabase" />
-          </div>
-
-          <div class="wa-sheet-tabs" id="sheetTabsBar" role="tablist" aria-label="Meses da agenda"></div>
-
-          <div class="wa-csv-stats" id="csvStats">Sincronizando dados ao vivo com o Supabase...</div>
-          <div class="wa-csv-list" id="csvList"></div>
-
-          <details class="wa-script-details" id="supabaseKeyDetails">
-            <summary>Conexão Supabase (Publishable Key)</summary>
-            <p class="wa-script-status" id="supabaseKeyStatus">Verificando configuração do Supabase...</p>
-            <div class="wa-script-row">
-              <input type="text" id="supabaseKeyInput" class="wa-sheet-search" placeholder="sb_publishable_..." aria-label="Publishable key do Supabase" />
-              <button type="button" class="wa-mini-btn wa-mini-btn-primary" id="btnSaveSupabaseKey">Salvar</button>
-            </div>
-          </details>
         </div>
       </div>
     </aside>
