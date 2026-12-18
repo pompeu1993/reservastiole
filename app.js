@@ -110,6 +110,7 @@
 
   let state = createInitialState();
   let toastTimer = null;
+  let lastSidebarPreviewText = "";
 
   // =========================================================================
   // UTILITY FUNCTIONS
@@ -316,15 +317,23 @@
     el.messagesList.appendChild(row);
 
     const plainPreview = text.replace(/[*_~]/g, "").replace(/\s+/g, " ").trim();
-    el.sidebarLastPreview.textContent = (sender === "out" ? "Você: " : "") + plainPreview;
+    lastSidebarPreviewText = (sender === "out" ? "Você: " : "") + plainPreview;
+    el.sidebarLastPreview.textContent = lastSidebarPreviewText;
+    el.sidebarLastPreview.classList.remove("typing");
     el.sidebarLastTime.textContent = time;
 
     scrollToBottom();
   }
 
   function showTypingIndicator(statusLabel = "digitando...") {
+    const sidebarLabel = statusLabel.charAt(0).toUpperCase() + statusLabel.slice(1);
     el.headerStatus.textContent = statusLabel;
     el.headerStatus.classList.add("typing");
+
+    if (el.sidebarLastPreview) {
+      el.sidebarLastPreview.textContent = sidebarLabel;
+      el.sidebarLastPreview.classList.add("typing");
+    }
 
     let row = document.getElementById("waTypingRow");
     if (!row) {
@@ -345,6 +354,10 @@
   function hideTypingIndicator() {
     el.headerStatus.textContent = "online";
     el.headerStatus.classList.remove("typing");
+    if (el.sidebarLastPreview) {
+      el.sidebarLastPreview.classList.remove("typing");
+      el.sidebarLastPreview.textContent = lastSidebarPreviewText;
+    }
     const row = document.getElementById("waTypingRow");
     if (row) row.remove();
   }
@@ -356,10 +369,6 @@
     for (let i = 0; i < list.length; i++) {
       const msg = list[i];
       if (!msg) continue;
-      if (checkingDb && i === 0) {
-        showTypingIndicator("consultando Supabase...");
-        await sleep(600);
-      }
       showTypingIndicator("digitando...");
       const baseByLength = MIN_TYPING_MS + Math.min(2200, msg.length * 6);
       const jitter = Math.floor(Math.random() * 801);
@@ -1003,6 +1012,7 @@
       renderDrawerList(data);
     } catch (err) {
       console.error(err);
+      hideTypingIndicator();
       if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
         el.csvStats.textContent = "Aguardando Publishable key do Supabase (sb_publishable_...).";
         el.csvList.innerHTML = `<div class="wa-csv-meta">Cole a chave pública <strong>Publishable key</strong> do projeto <code>dfvqawrcpdfpcosczcql</code> na seção <strong>Conexão Supabase</strong> abaixo (ou em <code>supabase-config.json</code>) e clique em <strong>Salvar</strong>.</div>`;
@@ -1786,6 +1796,7 @@
 
     state.isProcessing = true;
     appendMessage("out", text);
+    showTypingIndicator("digitando...");
 
     const n = normalizeText(text);
     const flags = detectSpecialRequests(text);
@@ -2184,6 +2195,7 @@
       await botSay(replies, didCheckDb);
     } catch (err) {
       console.error(err);
+      hideTypingIndicator();
       if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
         await botSay(
           `Ainda falta configurar a chave pública (*Publishable key* \`sb_publishable_...\`) do *Supabase* em *Dados do contato > Conexão Supabase* (ou em \`supabase-config.json\`) para consultar e salvar agendamentos ao vivo.`

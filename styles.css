@@ -293,6 +293,12 @@ body.wa-dark .wa-icon-btn:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 0.15s ease;
+}
+
+.wa-chat-item-preview.typing {
+  color: var(--wa-teal);
+  font-weight: 500;
 }
 
 .wa-sidebar-footer {
