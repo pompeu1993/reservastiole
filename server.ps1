@@ -192,7 +192,7 @@ function Parse-HorarioWindow([string]$rawTime) {
         return @{ hasTime = $false; startMin = $null; endMin = $null }
     }
     $s = (Remove-Diacritics $rawTime).Trim()
-    if ($s -match "(?i)(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|–|—)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?") {
+    if ($s -match "(?i)(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|\u2013|\u2014)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?") {
         $h1 = [int]$Matches[1]; $m1 = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
         $h2 = [int]$Matches[3]; $m2 = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
         if ($h1 -ge 0 -and $h1 -le 23 -and $h2 -ge 0 -and $h2 -le 23) {

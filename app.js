@@ -26,7 +26,7 @@
   const SUPABASE_DEFAULTS = {
     projectRef: "dfvqawrcpdfpcosczcql",
     supabaseUrl: "https://dfvqawrcpdfpcosczcql.supabase.co",
-    publishableKey: "",
+    publishableKey: "sb_publishable_Lym0vcvAT8HyL_oOBDhAvg_5oyQU1xR",
     tableName: "agendamentos",
     dashboardUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/editor",
     apiKeysUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/settings/api-keys"
