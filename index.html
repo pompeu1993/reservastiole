@@ -20,7 +20,7 @@
           </svg>
         </div>
         <div class="wa-sidebar-actions">
-          <button type="button" class="wa-icon-btn" id="btnToggleCsvSidebar" title="Ver planilha CSV de agendamentos" aria-label="Ver planilha CSV">
+          <button type="button" class="wa-icon-btn" id="btnToggleCsvSidebar" title="Ver planilha Google Sheets de agendamentos" aria-label="Ver planilha Google Sheets">
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
               <line x1="16" y1="2" x2="16" y2="6"></line>
@@ -87,7 +87,7 @@
     <main class="wa-chat-pane">
       <!-- Chat Header -->
       <header class="wa-chat-header">
-        <div class="wa-chat-header-left" id="btnOpenContactInfo" role="button" tabindex="0" title="Ver dados do contato e agenda CSV">
+        <div class="wa-chat-header-left" id="btnOpenContactInfo" role="button" tabindex="0" title="Ver dados do contato e planilha Google Sheets">
           <div class="wa-avatar-wrap wa-avatar-sm">
             <img src="1c5599f8-6f4b-46ee-ab46-5352d3889151.jfif" alt="Restaurante Rancho do Tio Lé" class="wa-avatar-img" />
           </div>
@@ -104,7 +104,7 @@
         </div>
 
         <div class="wa-chat-header-actions">
-          <button type="button" class="wa-icon-btn" id="btnHeaderCsv" title="Planilha de Agendamentos (CSV)" aria-label="Planilha de Agendamentos">
+          <button type="button" class="wa-icon-btn" id="btnHeaderCsv" title="Planilha Google Sheets de Agendamentos" aria-label="Planilha de Agendamentos">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
               <line x1="16" y1="2" x2="16" y2="6"></line>
@@ -121,8 +121,9 @@
               </svg>
             </button>
             <div class="wa-dropdown" id="headerDropdown" hidden>
-              <button type="button" class="wa-dropdown-item" id="menuContactInfo">Dados do contato e CSV</button>
-              <button type="button" class="wa-dropdown-item" id="menuDownloadCsv">Baixar planilha CSV</button>
+              <button type="button" class="wa-dropdown-item" id="menuContactInfo">Dados do contato e Planilha</button>
+              <button type="button" class="wa-dropdown-item" id="menuOpenSheet">Abrir no Google Sheets</button>
+              <button type="button" class="wa-dropdown-item" id="menuDownloadCsv">Exportar CSV atualizado</button>
               <button type="button" class="wa-dropdown-item" id="menuThemeToggle">Alternar modo escuro</button>
               <button type="button" class="wa-dropdown-item wa-danger" id="menuResetChat">Limpar e reiniciar conversa</button>
             </div>
@@ -167,8 +168,8 @@
       </footer>
     </main>
 
-    <!-- RIGHT DRAWER: Contact Info & Live CSV Schedule -->
-    <aside class="wa-info-drawer" id="infoDrawer" aria-label="Dados do contato e Planilha CSV">
+    <!-- RIGHT DRAWER: Contact Info & Live Google Sheets Schedule -->
+    <aside class="wa-info-drawer" id="infoDrawer" aria-label="Dados do contato e Planilha Google Sheets">
       <header class="wa-drawer-header">
         <button type="button" class="wa-icon-btn" id="btnCloseDrawer" title="Fechar" aria-label="Fechar dados do contato">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -197,17 +198,36 @@
         <div class="wa-info-section">
           <div class="wa-csv-header">
             <div>
-              <span class="wa-info-label">Planilha conectada (CSV)</span>
-              <div class="wa-csv-filename">testes Agendamentos TIO LÉ.csv</div>
+              <span class="wa-info-label">Planilha conectada (Google Sheets ao vivo)</span>
+              <div class="wa-csv-filename">Contingência Agendamentos - Rancho do Tio Lé</div>
             </div>
             <div class="wa-csv-actions">
-              <button type="button" class="wa-mini-btn" id="btnRefreshCsv" title="Atualizar lista">Atualizar</button>
-              <a href="/api/csv" class="wa-mini-btn wa-mini-btn-primary" id="btnDownloadCsvDrawer" download="testes Agendamentos TIO LÉ.csv">Baixar CSV</a>
+              <button type="button" class="wa-mini-btn" id="btnRefreshCsv" title="Sincronizar novamente com o Google Sheets">Atualizar</button>
+              <a href="https://docs.google.com/spreadsheets/d/1gEt3r2IqUG9jXX9daJzIub0whu9hVv0dWnLIWJnz810/edit?usp=sharing" target="_blank" rel="noopener noreferrer" class="wa-mini-btn wa-mini-btn-primary" id="btnOpenSheetDrawer">Abrir Sheets</a>
             </div>
           </div>
 
-          <div class="wa-csv-stats" id="csvStats">Carregando agendamentos...</div>
+          <div class="wa-csv-subactions">
+            <a href="/api/csv" class="wa-mini-btn" id="btnDownloadCsvDrawer" download="Agendamentos Rancho do Tio Le (Google Sheets).csv">Exportar CSV</a>
+          </div>
+
+          <div class="wa-sheet-search-wrap">
+            <input type="search" id="sheetSearchInput" class="wa-sheet-search" placeholder="Buscar por data, grupo, responsável ou status..." aria-label="Buscar na planilha Google Sheets" />
+          </div>
+
+          <div class="wa-sheet-tabs" id="sheetTabsBar" role="tablist" aria-label="Abas da planilha"></div>
+
+          <div class="wa-csv-stats" id="csvStats">Sincronizando dados ao vivo com Google Sheets...</div>
           <div class="wa-csv-list" id="csvList"></div>
+
+          <details class="wa-script-details">
+            <summary>Configurar gravação automática (Apps Script)</summary>
+            <p class="wa-script-status" id="appsScriptStatus">Leitura e consultas 100% ao vivo no Google Sheets.</p>
+            <div class="wa-script-row">
+              <input type="url" id="appsScriptInput" class="wa-sheet-search" placeholder="https://script.google.com/macros/s/.../exec" aria-label="URL do Google Apps Script" />
+              <button type="button" class="wa-mini-btn wa-mini-btn-primary" id="btnSaveAppsScript">Salvar</button>
+            </div>
+          </details>
         </div>
       </div>
     </aside>
