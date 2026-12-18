@@ -21,37 +21,30 @@
   };
 
   // =========================================================================
-  // GOOGLE SHEETS LIVE SOURCE CONFIGURATION
+  // SUPABASE LIVE DATABASE CONFIGURATION
   // =========================================================================
-  const SHEETS_DEFAULTS = {
-    spreadsheetId: "1gEt3r2IqUG9jXX9daJzIub0whu9hVv0dWnLIWJnz810",
-    spreadsheetUrl: "https://docs.google.com/spreadsheets/d/1gEt3r2IqUG9jXX9daJzIub0whu9hVv0dWnLIWJnz810/edit?usp=sharing",
-    spreadsheetTitle: "Contingência Agendamentos - Rancho do Tio Lé",
-    appsScriptUrl: "",
-    fallbackTabs: [
-      { gid: "0", name: "DEZEMBRO 2026" },
-      { gid: "202701", name: "JANEIRO 2027" },
-      { gid: "1598483308", name: "MARÇO 2027" },
-      { gid: "1021205289", name: "JULHO 2027" }
-    ]
+  const SUPABASE_DEFAULTS = {
+    projectRef: "dfvqawrcpdfpcosczcql",
+    supabaseUrl: "https://dfvqawrcpdfpcosczcql.supabase.co",
+    publishableKey: "",
+    tableName: "agendamentos",
+    dashboardUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/editor",
+    apiKeysUrl: "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/settings/api-keys"
   };
 
-  const PENDING_STORAGE_KEY = "tiole_sheets_pending_v2";
-  const APPS_SCRIPT_STORAGE_KEY = "tiole_apps_script_url_v1";
+  const PUBLISHABLE_KEY_STORAGE = "tiole_supabase_publishable_key_v1";
   const MONTHS_PT_UPPER = [
     "JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO",
     "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"
   ];
 
-  let sheetsConfig = { ...SHEETS_DEFAULTS };
+  let sbConfig = { ...SUPABASE_DEFAULTS };
   let configLoaded = false;
-  let useDirectGoogleSheets = false; // true em modo estático (GitHub Pages / sem server.ps1)
-  let cachedSnapshot = null;
-  let cachedSnapshotAt = 0;
-  const CACHE_TTL_MS = 15000;
+  let useDirectSupabase = false; // true em modo estático (GitHub Pages / sem server.ps1)
 
   let activeDrawerTab = "ALL";
   let drawerSearchTerm = "";
+  let lastRenderedSnapshot = null;
 
   // =========================================================================
   // DOM ELEMENTS
@@ -86,9 +79,10 @@
     sheetSearchInput: document.getElementById("sheetSearchInput"),
     csvStats: document.getElementById("csvStats"),
     csvList: document.getElementById("csvList"),
-    appsScriptInput: document.getElementById("appsScriptInput"),
-    btnSaveAppsScript: document.getElementById("btnSaveAppsScript"),
-    appsScriptStatus: document.getElementById("appsScriptStatus"),
+    supabaseKeyDetails: document.getElementById("supabaseKeyDetails"),
+    supabaseKeyInput: document.getElementById("supabaseKeyInput"),
+    btnSaveSupabaseKey: document.getElementById("btnSaveSupabaseKey"),
+    supabaseKeyStatus: document.getElementById("supabaseKeyStatus"),
     waToast: document.getElementById("waToast")
   };
 
@@ -131,8 +125,7 @@
   // UTILITY FUNCTIONS
   // =========================================================================
   function nowTimeStr() {
-    const d = new Date();
-    return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   }
 
   function nowDateTimeStr() {
@@ -150,7 +143,6 @@
       .replace(/'/g, "&#39;");
   }
 
-  // Native WhatsApp formatting: *bold*, _italic_, ~strike~
   function formatWhatsAppText(raw) {
     let s = escapeHtml(raw);
     s = s.replace(/\*([^*\n]+)\*/g, "<strong>$1</strong>");
@@ -204,7 +196,7 @@
   function normalizeDateBR(rawDate) {
     if (!rawDate) return "";
     const s = String(rawDate).trim();
-    const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s);
+    const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(s);
     if (iso) {
       const y = parseInt(iso[1], 10);
       const mo = parseInt(iso[2], 10);
@@ -257,10 +249,8 @@
   }
 
   function parseHorarioWindow(rawTime) {
-    if (!rawTime) return { hasTime: false, startMin: -1, endMin: -1, isRange: false };
+    if (!rawTime) return { hasTime: false, startMin: null, endMin: null };
     const s = normalizeText(rawTime);
-
-    // Intervalo: "11h as 12h", "11h30 as 12h00", "12h45 as 13h00", "19h as 23h", "17h - 23h"
     const rangeM = /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|–|—)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?/i.exec(s);
     if (rangeM) {
       const h1 = parseInt(rangeM[1], 10);
@@ -271,19 +261,20 @@
         const startMin = h1 * 60 + m1;
         let rawEnd = h2 * 60 + m2;
         if (rawEnd <= startMin) rawEnd = startMin + 60;
-        // Se diferença < 60min (janela de chegada, ex: 11h30 às 12h00), soma 1h de permanência;
-        // Se >= 60min (ex: 11h às 12h ou 19h às 23h), usa o intervalo explícito.
         const endMin = (rawEnd - startMin) < 60 ? rawEnd + 60 : rawEnd;
-        return { hasTime: true, startMin, endMin, isRange: true };
+        return { hasTime: true, startMin, endMin: Math.min(1440, endMin) };
       }
     }
-
     const singleMin = timeToMinutes(s);
     if (singleMin >= 0) {
-      return { hasTime: true, startMin: singleMin, endMin: singleMin + 60, isRange: false };
+      return { hasTime: true, startMin: singleMin, endMin: Math.min(1440, singleMin + 60) };
     }
+    return { hasTime: false, startMin: null, endMin: null };
+  }
 
-    return { hasTime: false, startMin: -1, endMin: -1, isRange: false };
+  function isUnsafePrivateKey(key) {
+    const k = String(key || "").trim();
+    return /^sb_secret_/i.test(k) || /^sbp_/i.test(k);
   }
 
   function showToast(msg) {
@@ -292,7 +283,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.waToast.hidden = true;
-    }, 3800);
+    }, 4000);
   }
 
   function scrollToBottom() {
@@ -368,15 +359,15 @@
     if (row) row.remove();
   }
 
-  async function botSay(messages, checkingSheet = false) {
+  async function botSay(messages, checkingDb = false) {
     const list = Array.isArray(messages) ? messages : [messages];
     const MIN_TYPING_MS = 3000;
     const MAX_TYPING_MS = 6000;
     for (let i = 0; i < list.length; i++) {
       const msg = list[i];
       if (!msg) continue;
-      if (checkingSheet && i === 0) {
-        showTypingIndicator("consultando Google Sheets...");
+      if (checkingDb && i === 0) {
+        showTypingIndicator("consultando Supabase...");
         await sleep(600);
       }
       showTypingIndicator("digitando...");
@@ -391,378 +382,181 @@
   }
 
   // =========================================================================
-  // RFC 4180 CSV PARSER & LIVE GOOGLE SHEETS CONNECTOR
+  // SUPABASE CONFIGURATION & DIRECT REST CLIENT
   // =========================================================================
-  function parseRfc4180Csv(csvText) {
-    const rows = [];
-    if (!csvText) return rows;
-    const text = String(csvText).replace(/^\uFEFF/, "");
-    const len = text.length;
-    let currentRow = [];
-    let field = "";
-    let inQuotes = false;
-
-    for (let i = 0; i < len; i++) {
-      const c = text[i];
-      if (inQuotes) {
-        if (c === '"') {
-          if (i + 1 < len && text[i + 1] === '"') {
-            field += '"';
-            i++;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          field += c;
-        }
-      } else {
-        if (c === '"') {
-          inQuotes = true;
-        } else if (c === ",") {
-          currentRow.push(field);
-          field = "";
-        } else if (c === "\r") {
-          if (i + 1 < len && text[i + 1] === "\n") i++;
-          currentRow.push(field);
-          field = "";
-          rows.push(currentRow);
-          currentRow = [];
-        } else if (c === "\n") {
-          currentRow.push(field);
-          field = "";
-          rows.push(currentRow);
-          currentRow = [];
-        } else {
-          field += c;
-        }
-      }
-    }
-
-    if (field.length > 0 || currentRow.length > 0) {
-      currentRow.push(field);
-      rows.push(currentRow);
-    }
-    return rows;
-  }
-
-  async function ensureSheetsConfig() {
-    if (configLoaded) return sheetsConfig;
+  async function ensureSupabaseConfig() {
+    if (configLoaded) return sbConfig;
     configLoaded = true;
     try {
-      const res = await fetch(`sheets-config.json?_t=${Date.now()}`);
+      const res = await fetch(`supabase-config.json?_t=${Date.now()}`);
       if (res.ok) {
         const cfg = await res.json();
-        sheetsConfig = {
-          spreadsheetId: cfg.spreadsheetId || SHEETS_DEFAULTS.spreadsheetId,
-          spreadsheetUrl: cfg.spreadsheetUrl || SHEETS_DEFAULTS.spreadsheetUrl,
-          spreadsheetTitle: cfg.spreadsheetTitle || SHEETS_DEFAULTS.spreadsheetTitle,
-          appsScriptUrl: (cfg.appsScriptUrl || "").trim(),
-          fallbackTabs: Array.isArray(cfg.fallbackTabs) && cfg.fallbackTabs.length > 0
-            ? cfg.fallbackTabs
-            : SHEETS_DEFAULTS.fallbackTabs
+        sbConfig = {
+          projectRef: cfg.projectRef || SUPABASE_DEFAULTS.projectRef,
+          supabaseUrl: (cfg.supabaseUrl || SUPABASE_DEFAULTS.supabaseUrl).replace(/\/$/, ""),
+          publishableKey: (cfg.publishableKey || "").trim(),
+          tableName: cfg.tableName || SUPABASE_DEFAULTS.tableName,
+          dashboardUrl: cfg.dashboardUrl || SUPABASE_DEFAULTS.dashboardUrl,
+          apiKeysUrl: SUPABASE_DEFAULTS.apiKeysUrl
         };
       }
     } catch (_) {}
 
-    // Local browser override for Apps Script URL (útil no GitHub Pages)
-    const savedUrl = (localStorage.getItem(APPS_SCRIPT_STORAGE_KEY) || "").trim();
-    if (savedUrl) {
-      sheetsConfig.appsScriptUrl = savedUrl;
+    const localKey = (localStorage.getItem(PUBLISHABLE_KEY_STORAGE) || "").trim();
+    if (localKey && !isUnsafePrivateKey(localKey)) {
+      sbConfig.publishableKey = localKey;
     }
 
-    if (el.appsScriptInput) {
-      el.appsScriptInput.value = sheetsConfig.appsScriptUrl || "";
+    if (el.supabaseKeyInput) {
+      el.supabaseKeyInput.value = sbConfig.publishableKey || "";
     }
-    updateAppsScriptStatusUI();
-    return sheetsConfig;
+    updateSupabaseKeyStatusUI();
+    return sbConfig;
   }
 
-  function getActiveAppsScriptUrl() {
-    const saved = (localStorage.getItem(APPS_SCRIPT_STORAGE_KEY) || "").trim();
-    return saved || (sheetsConfig.appsScriptUrl || "").trim();
+  function getActivePublishableKey() {
+    const localKey = (localStorage.getItem(PUBLISHABLE_KEY_STORAGE) || "").trim();
+    const key = (localKey && !isUnsafePrivateKey(localKey)) ? localKey : (sbConfig.publishableKey || "").trim();
+    if (isUnsafePrivateKey(key)) return "";
+    return key;
   }
 
-  function updateAppsScriptStatusUI() {
-    if (!el.appsScriptStatus) return;
-    const url = getActiveAppsScriptUrl();
-    if (url) {
-      el.appsScriptStatus.textContent = "Gravação automática ativada: novas reservas serão gravadas direto na aba do mês no Google Sheets.";
-      el.appsScriptStatus.className = "wa-script-status active";
+  function updateSupabaseKeyStatusUI() {
+    if (!el.supabaseKeyStatus) return;
+    const key = getActivePublishableKey();
+    if (key) {
+      el.supabaseKeyStatus.textContent = "Conectado ao Supabase (consulta, leitura e inserção automática ativas).";
+      el.supabaseKeyStatus.className = "wa-script-status active";
     } else {
-      el.appsScriptStatus.textContent = "Leitura e consultas 100% ao vivo no Google Sheets. Para gravar novas linhas automaticamente, cole a URL do Google Apps Script abaixo (veja google-apps-script.gs).";
-      el.appsScriptStatus.className = "wa-script-status";
+      el.supabaseKeyStatus.textContent = "Informe a Publishable key (sb_publishable_...) do projeto dfvqawrcpdfpcosczcql para ativar leitura e gravação ao vivo.";
+      el.supabaseKeyStatus.className = "wa-script-status";
+      if (el.supabaseKeyDetails) el.supabaseKeyDetails.open = true;
     }
   }
 
-  function loadPendingLocalBookings() {
-    try {
-      const raw = localStorage.getItem(PENDING_STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      return [];
+  function buildSupabaseHeaders(apiKey, extra = {}) {
+    const headers = {
+      apikey: apiKey,
+      Accept: "application/json",
+      ...extra
+    };
+    // Chaves publishable modernas (sb_publishable_...) vão apenas no header apikey;
+    // apenas chaves JWT legadas (eyJ...) usam Authorization: Bearer.
+    if (/^eyJ/.test(apiKey)) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
+    return headers;
   }
 
-  function savePendingLocalBookings(list) {
-    try {
-      localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(list));
-    } catch (_) {}
+  async function supabaseRestFetch(method, queryString = "", bodyObj = null, extraHeaders = {}) {
+    await ensureSupabaseConfig();
+    const apiKey = getActivePublishableKey();
+    if (!apiKey) {
+      const err = new Error("MISSING_SUPABASE_KEY");
+      err.code = "MISSING_SUPABASE_KEY";
+      throw err;
+    }
+
+    const url = `${sbConfig.supabaseUrl}/rest/v1/${sbConfig.tableName}${queryString ? "?" + queryString.replace(/^\?/, "") : ""}`;
+    const headers = buildSupabaseHeaders(
+      apiKey,
+      bodyObj ? { "Content-Type": "application/json", ...extraHeaders } : extraHeaders
+    );
+
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: bodyObj ? JSON.stringify(bodyObj) : undefined
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Supabase HTTP ${res.status}: ${text || res.statusText}`);
+    }
+    const txt = await res.text();
+    return txt ? JSON.parse(txt) : null;
   }
 
-  function normalizeSheetRecord(rawObj, abaName, idValue, origem) {
-    const dateBR = normalizeDateBR(rawObj.Data);
-    if (!dateBR) return null;
-
-    const horarioRaw = String(rawObj.Horario || "").trim() || "?";
-    const win = parseHorarioWindow(horarioRaw);
-
-    const resp = String(rawObj.Responsavel_Grupo || "").trim();
-    const servico = String(rawObj.Servico || "").trim() || "Almoço";
-    let paxStr = String(rawObj.Pagantes_Pax != null ? rawObj.Pagantes_Pax : "").trim();
-    let reembStr = String(rawObj.Reembarque || "").trim() || "?";
-    const status = String(rawObj.Status || "").trim() || "Aguardando confirmação";
-    const obs = String(rawObj.Observacoes || "").trim();
-
-    let paxNum = 0;
-    const paxDigits = paxStr.replace(/\./g, "");
-    let paxIndefinido = !/^\d+$/.test(paxDigits);
-    if (!paxIndefinido) {
-      paxNum = parseInt(paxDigits, 10);
-    }
-
-    // Trata linhas com deslocamento de coluna (ex: Christian Hurbano -> Pax=?, Reembarque=46)
-    if (paxIndefinido && /^\d{1,4}$/.test(reembStr)) {
-      paxNum = parseInt(reembStr, 10);
-      paxStr = reembStr;
-      reembStr = "?";
-      paxIndefinido = false;
-    }
-
-    if (paxIndefinido) {
-      paxStr = "?";
-      paxNum = 0;
-    }
-
-    const cancelado = /cancelad/i.test(status);
+  function normalizeDbRow(row) {
+    const dateBR = normalizeDateBR(row.data_evento);
     const dateInfo = getDateInfo(dateBR);
+    const hasStart = row.horario_inicio_min !== null && row.horario_inicio_min !== undefined && row.horario_inicio_min !== "";
+    const startMin = hasStart ? Number(row.horario_inicio_min) : -1;
+    const endMin = (row.horario_fim_min !== null && row.horario_fim_min !== undefined && row.horario_fim_min !== "")
+      ? Number(row.horario_fim_min)
+      : (hasStart ? Math.min(1440, startMin + 60) : -1);
+
+    const paxIndefinido = row.pagantes_pax === null || row.pagantes_pax === undefined || row.pagantes_pax === "";
+    const paxNum = paxIndefinido ? 0 : Number(row.pagantes_pax);
+    const paxStr = paxIndefinido ? "?" : String(paxNum);
 
     return {
-      ID: idValue,
-      Aba: abaName,
-      Origem: origem,
+      ID: `SB-${row.id}`,
+      Db_ID: Number(row.id),
+      Aba: row.aba || getTabNameForDate(dateBR),
+      Origem: row.origem || "supabase",
       Data: dateBR,
-      Data_ISO: dateInfo.valid ? dateInfo.iso : "",
+      Data_ISO: dateInfo.valid ? dateInfo.iso : (row.data_evento || ""),
       Dia_Semana: dateInfo.valid ? dateInfo.dayName : "",
-      Horario: horarioRaw,
-      Horario_HHMM: win.hasTime ? minutesToHHMM(win.startMin) : "",
-      Tem_Horario: win.hasTime,
-      StartMin: win.startMin,
-      EndMin: win.endMin,
-      Responsavel_Grupo: resp || "Grupo sem identificação",
-      Servico: servico,
+      Horario: row.horario || "?",
+      Horario_HHMM: hasStart ? minutesToHHMM(startMin) : "",
+      Tem_Horario: hasStart,
+      StartMin: startMin,
+      EndMin: endMin,
+      Responsavel_Grupo: row.responsavel_grupo || "Grupo sem identificação",
+      Servico: row.servico || "Almoço",
       Pagantes_Pax: paxStr,
       Pagantes_Num: paxNum,
       Pax_Indefinido: paxIndefinido,
-      Reembarque: reembStr,
-      Status: status,
-      Cancelado: cancelado,
-      Observacoes: obs
+      Criancas: Number(row.criancas || 0),
+      Cortesias: Number(row.cortesias || 0),
+      Reembarque: row.reembarque || "?",
+      Forma_Pagamento: row.forma_pagamento || "",
+      Telefone_Contato: row.telefone_contato || "",
+      Status: row.status || "Aguardando confirmação",
+      Cancelado: Boolean(row.cancelado),
+      Observacoes: row.observacoes || "",
+      Created_At: row.created_at || ""
     };
   }
 
-  async function discoverTabsDirect(cfg) {
-    const tabs = [];
-    const seen = new Set();
-    try {
-      const url = `https://docs.google.com/spreadsheets/d/${cfg.spreadsheetId}/htmlview?_t=${Date.now()}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const html = await res.text();
-        const re = /items\.push\(\{name:\s*"([^"]+)"[^}]*?gid:\s*"([0-9]+)"/g;
-        let m;
-        while ((m = re.exec(html)) !== null) {
-          const decodedName = m[1].replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-          const gid = m[2];
-          if (!seen.has(gid)) {
-            seen.add(gid);
-            tabs.push({ gid, name: decodedName });
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (tabs.length === 0) {
-      return cfg.fallbackTabs.map((t) => ({ gid: String(t.gid), name: String(t.name) }));
-    }
-    return tabs;
-  }
-
-  async function fetchTabCsvDirect(spreadsheetId, gid) {
-    const ts = Date.now();
-    // 1) Tenta export?format=csv (preserva "?" em colunas numéricas);
-    // 2) Fallback para gviz/tq?tqx=out:csv (resposta direta 200 sem redirect, CORS nativo).
-    const urls = [
-      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=csv&gid=${encodeURIComponent(gid)}&_t=${ts}`,
-      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid)}&_t=${ts}`
-    ];
-    for (const u of urls) {
-      try {
-        const res = await fetch(u);
-        if (res.ok) {
-          const text = await res.text();
-          if (text && !/^\s*<!doctype html/i.test(text)) {
-            return text;
-          }
-        }
-      } catch (_) {}
-    }
-    throw new Error(`Não foi possível ler a aba gid=${gid} do Google Sheets.`);
-  }
-
-  async function fetchDirectGoogleSheetsSnapshot(forceRefresh = false) {
-    const now = Date.now();
-    if (!forceRefresh && cachedSnapshot && (now - cachedSnapshotAt) < CACHE_TTL_MS) {
-      return cachedSnapshot;
-    }
-
-    const cfg = await ensureSheetsConfig();
-    const tabs = await discoverTabsDirect(cfg);
-
-    const tabResults = await Promise.all(
-      tabs.map(async (tab) => {
-        try {
-          const csvText = await fetchTabCsvDirect(cfg.spreadsheetId, tab.gid);
-          return { tab, csvText, ok: true };
-        } catch (err) {
-          console.warn(`Falha ao ler aba ${tab.name}:`, err);
-          return { tab, csvText: "", ok: false };
-        }
-      })
+  async function fetchDirectSupabaseSnapshot() {
+    const rawRows = await supabaseRestFetch(
+      "GET",
+      "select=*&order=data_evento.asc,horario_inicio_min.asc.nullslast,id.asc"
     );
+    const rows = Array.isArray(rawRows) ? rawRows.map(normalizeDbRow) : [];
 
-    const allRows = [];
-    const abasMeta = [];
-    let counter = 0;
-
-    tabResults.forEach(({ tab, csvText, ok }) => {
-      let tabCount = 0;
-      let tabActivePax = 0;
-
-      if (ok && csvText) {
-        const parsed = parseRfc4180Csv(csvText);
-        if (parsed.length > 1) {
-          const headerRow = parsed[0];
-          const colMap = {};
-          headerRow.forEach((h, idx) => {
-            const hk = normalizeText(h);
-            if (/^data/.test(hk)) colMap.Data = idx;
-            else if (/^horario/.test(hk)) colMap.Horario = idx;
-            else if (/responsavel|grupo/.test(hk)) colMap.Responsavel_Grupo = idx;
-            else if (/servico/.test(hk)) colMap.Servico = idx;
-            else if (/pagantes|pax/.test(hk)) colMap.Pagantes_Pax = idx;
-            else if (/reembarque/.test(hk)) colMap.Reembarque = idx;
-            else if (/status/.test(hk)) colMap.Status = idx;
-            else if (/observa/.test(hk)) colMap.Observacoes = idx;
-          });
-
-          const idxData = colMap.Data != null ? colMap.Data : 0;
-          const idxHora = colMap.Horario != null ? colMap.Horario : 1;
-          const idxResp = colMap.Responsavel_Grupo != null ? colMap.Responsavel_Grupo : 2;
-          const idxServ = colMap.Servico != null ? colMap.Servico : 3;
-          const idxPax = colMap.Pagantes_Pax != null ? colMap.Pagantes_Pax : 4;
-          const idxReem = colMap.Reembarque != null ? colMap.Reembarque : 5;
-          const idxStat = colMap.Status != null ? colMap.Status : 6;
-          const idxObs = colMap.Observacoes != null ? colMap.Observacoes : 7;
-
-          for (let r = 1; r < parsed.length; r++) {
-            const cols = parsed[r];
-            const rawData = (cols[idxData] || "").trim();
-            if (!rawData || /^total/i.test(rawData)) continue;
-
-            counter++;
-            const rec = normalizeSheetRecord(
-              {
-                Data: rawData,
-                Horario: cols[idxHora] || "",
-                Responsavel_Grupo: cols[idxResp] || "",
-                Servico: cols[idxServ] || "",
-                Pagantes_Pax: cols[idxPax] || "",
-                Reembarque: cols[idxReem] || "",
-                Status: cols[idxStat] || "",
-                Observacoes: cols[idxObs] || ""
-              },
-              tab.name,
-              `GS-${String(counter).padStart(3, "0")}`,
-              "google_sheets"
-            );
-
-            if (rec) {
-              allRows.push(rec);
-              tabCount++;
-              if (!rec.Cancelado) tabActivePax += rec.Pagantes_Num;
-            }
-          }
-        }
+    const tabsOrder = [];
+    const tabsMap = {};
+    rows.forEach((rec) => {
+      if (!tabsMap[rec.Aba]) {
+        tabsMap[rec.Aba] = { name: rec.Aba, registros: 0, pax_ativos: 0 };
+        tabsOrder.push(rec.Aba);
       }
-
-      abasMeta.push({
-        gid: tab.gid,
-        name: tab.name,
-        registros: tabCount,
-        pax_ativos: tabActivePax
-      });
+      tabsMap[rec.Aba].registros += 1;
+      if (!rec.Cancelado) tabsMap[rec.Aba].pax_ativos += rec.Pagantes_Num;
     });
 
-    // Mescla agendamentos locais pendentes de envio ao Google Sheets
-    const pending = loadPendingLocalBookings();
-    let pendCount = 0;
-    pending.forEach((p, idx) => {
-      const pDate = normalizeDateBR(p.Data);
-      const pResp = normalizeText(p.Responsavel_Grupo);
-      const pHora = normalizeText(p.Horario);
-      const existsInSheet = allRows.some(
-        (ex) => ex.Data === pDate && normalizeText(ex.Responsavel_Grupo) === pResp && normalizeText(ex.Horario) === pHora
-      );
-      if (!existsInSheet) {
-        pendCount++;
-        const rec = normalizeSheetRecord(
-          p,
-          p.Aba || getTabNameForDate(pDate),
-          p.ID || `PEND-${String(idx + 1).padStart(3, "0")}`,
-          "local_pendente"
-        );
-        if (rec) allRows.push(rec);
-      }
-    });
-
-    const snap = {
+    return {
       ok: true,
-      fonte: "google_sheets",
-      spreadsheet_id: cfg.spreadsheetId,
-      spreadsheet_url: cfg.spreadsheetUrl,
-      spreadsheet_title: cfg.spreadsheetTitle,
-      apps_script_configured: Boolean(getActiveAppsScriptUrl()),
+      fonte: "supabase",
+      project_ref: sbConfig.projectRef,
+      supabase_url: sbConfig.supabaseUrl,
+      dashboard_url: sbConfig.dashboardUrl,
       synced_at: nowDateTimeStr(),
       capacidade_total: RULES.CAPACITY_TOTAL,
-      abas: abasMeta,
-      total_registros: allRows.length,
-      pendentes_locais: pendCount,
-      agendamentos: allRows
+      abas: tabsOrder.map((k) => tabsMap[k]),
+      total_registros: rows.length,
+      agendamentos: rows
     };
-
-    cachedSnapshot = snap;
-    cachedSnapshotAt = now;
-    return snap;
   }
 
-  function checkAvailabilityFromSnapshot(snap, rawDate, rawTime, totalPeople) {
+  function computeAvailabilityFromRows(rows, rawDate, rawTime, totalPeople) {
     const dateBR = normalizeDateBR(rawDate);
     const dateInfo = getDateInfo(dateBR);
     if (!dateInfo.valid) return { ok: false, erro: "Data inválida. Use o formato DD/MM/AAAA." };
 
-    const rows = Array.isArray(snap.agendamentos) ? snap.agendamentos : [];
     const capacidadeTotal = RULES.CAPACITY_TOTAL;
     const limiteContencaoPico = RULES.PEAK_CONTAINMENT_LIMIT;
 
@@ -831,8 +625,8 @@
 
     const result = {
       ok: true,
-      fonte: "google_sheets",
-      synced_at: snap.synced_at,
+      fonte: "supabase",
+      synced_at: nowDateTimeStr(),
       data: dateBR,
       aba_mes: getTabNameForDate(dateBR),
       dia_semana: dateInfo.dayName,
@@ -893,63 +687,93 @@
   }
 
   // =========================================================================
-  // UNIFIED API LAYER (Local PowerShell Server <-> Direct Google Sheets)
+  // UNIFIED API LAYER (Local Server -> Supabase | Direct Browser -> Supabase)
   // =========================================================================
-  async function apiGetBookings(forceRefresh = false) {
-    await ensureSheetsConfig();
-    if (!useDirectGoogleSheets) {
+  function buildLocalApiHeaders(extra = {}) {
+    const key = getActivePublishableKey();
+    return key ? { "x-supabase-key": key, ...extra } : { ...extra };
+  }
+
+  async function apiGetBookings() {
+    await ensureSupabaseConfig();
+    if (!useDirectSupabase) {
       try {
-        const res = await fetch(`/api/agendamentos${forceRefresh ? "?refresh=1" : ""}`, { cache: "no-store" });
+        const res = await fetch("/api/agendamentos", {
+          cache: "no-store",
+          headers: buildLocalApiHeaders()
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && data.ok) return data;
+        } else if (res.status === 404) {
+          useDirectSupabase = true;
         }
-      } catch (_) {}
-      useDirectGoogleSheets = true;
+      } catch (_) {
+        useDirectSupabase = true;
+      }
     }
-    return fetchDirectGoogleSheetsSnapshot(forceRefresh);
+    return fetchDirectSupabaseSnapshot();
   }
 
-  async function apiCheckAvailability(dateBR, timeHHMM = "", totalPeople = 0, forceRefresh = false) {
-    await ensureSheetsConfig();
-    if (!useDirectGoogleSheets) {
+  async function apiCheckAvailability(dateBR, timeHHMM = "", totalPeople = 0) {
+    await ensureSupabaseConfig();
+    if (!useDirectSupabase) {
       try {
         const params = new URLSearchParams();
         if (dateBR) params.set("data", dateBR);
         if (timeHHMM) params.set("horario", timeHHMM);
         if (totalPeople > 0) params.set("pessoas", String(totalPeople));
-        if (forceRefresh) params.set("refresh", "1");
-        const res = await fetch(`/api/disponibilidade?${params.toString()}`, { cache: "no-store" });
+        const res = await fetch(`/api/disponibilidade?${params.toString()}`, {
+          cache: "no-store",
+          headers: buildLocalApiHeaders()
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && data.ok) return data;
+        } else if (res.status === 404) {
+          useDirectSupabase = true;
         }
-      } catch (_) {}
-      useDirectGoogleSheets = true;
+      } catch (_) {
+        useDirectSupabase = true;
+      }
     }
-    const snap = await fetchDirectGoogleSheetsSnapshot(forceRefresh);
-    return checkAvailabilityFromSnapshot(snap, dateBR, timeHHMM, totalPeople);
+
+    const normDate = normalizeDateBR(dateBR);
+    const info = getDateInfo(normDate);
+    if (!info.valid) return { ok: false, erro: "Data inválida. Use o formato DD/MM/AAAA." };
+
+    const rawRows = await supabaseRestFetch(
+      "GET",
+      `select=*&data_evento=eq.${info.iso}&cancelado=eq.false&order=horario_inicio_min.asc.nullslast,id.asc`
+    );
+    const rows = Array.isArray(rawRows) ? rawRows.map(normalizeDbRow) : [];
+    return computeAvailabilityFromRows(rows, normDate, timeHHMM, totalPeople);
   }
 
-  async function apiSearchBookings({ q = "", data = "", aba = "", forceRefresh = false } = {}) {
-    await ensureSheetsConfig();
-    if (!useDirectGoogleSheets) {
+  async function apiSearchBookings({ q = "", data = "", aba = "" } = {}) {
+    await ensureSupabaseConfig();
+    if (!useDirectSupabase) {
       try {
         const params = new URLSearchParams();
         if (q) params.set("q", q);
         if (data) params.set("data", data);
         if (aba) params.set("aba", aba);
-        if (forceRefresh) params.set("refresh", "1");
-        const res = await fetch(`/api/consultar?${params.toString()}`, { cache: "no-store" });
+        const res = await fetch(`/api/consultar?${params.toString()}`, {
+          cache: "no-store",
+          headers: buildLocalApiHeaders()
+        });
         if (res.ok) {
           const json = await res.json();
           if (json && json.ok) return json;
+        } else if (res.status === 404) {
+          useDirectSupabase = true;
         }
-      } catch (_) {}
-      useDirectGoogleSheets = true;
+      } catch (_) {
+        useDirectSupabase = true;
+      }
     }
 
-    const snap = await fetchDirectGoogleSheetsSnapshot(forceRefresh);
+    const snap = await fetchDirectSupabaseSnapshot();
     const qNorm = normalizeText(q);
     const dateBR = data ? normalizeDateBR(data) : "";
     const abaNorm = normalizeText(aba);
@@ -966,35 +790,34 @@
 
     return {
       ok: true,
-      fonte: "google_sheets",
+      fonte: "supabase",
       synced_at: snap.synced_at,
-      spreadsheet_url: snap.spreadsheet_url,
+      dashboard_url: snap.dashboard_url,
       total_encontrado: matched.length,
       agendamentos: matched
     };
   }
 
   async function apiSaveBooking(payload) {
-    await ensureSheetsConfig();
-    const appsScriptUrl = getActiveAppsScriptUrl();
-
-    if (!useDirectGoogleSheets) {
+    await ensureSupabaseConfig();
+    if (!useDirectSupabase) {
       try {
         const res = await fetch("/api/agendamentos", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...payload, apps_script_url: appsScriptUrl })
+          headers: buildLocalApiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify(payload)
         });
-        if (res.ok) {
-          cachedSnapshot = null;
-          return await res.json();
-        }
-      } catch (_) {}
-      useDirectGoogleSheets = true;
+        if (res.ok) return await res.json();
+        if (res.status === 404) useDirectSupabase = true;
+      } catch (_) {
+        useDirectSupabase = true;
+      }
     }
 
-    // Modo direto no navegador (GitHub Pages / estático)
     const dateBR = normalizeDateBR(payload.data_evento || payload.data);
+    const dateInfo = getDateInfo(dateBR);
+    if (!dateInfo.valid) throw new Error("Data inválida para registro.");
+
     const targetAba = getTabNameForDate(dateBR);
     const adultos = parseInt(payload.adultos, 10) || 0;
     const criancas = parseInt(payload.criancas, 10) || 0;
@@ -1008,6 +831,7 @@
       : (empresa || respNome || "Grupo");
 
     const horario = formatTimeBR(payload.horario_chegada || payload.horario);
+    const win = parseHorarioWindow(horario);
     const servico = payload.servico || "Almoço";
     const reembarque = payload.reembarque || "?";
     const status = payload.status || "Aguardando confirmação";
@@ -1023,130 +847,74 @@
     if (payload.observacoes) obsParts.push(String(payload.observacoes).trim());
     const obsFinal = obsParts.join(" | ");
 
-    const sheetPayload = {
+    const insertRow = {
       aba: targetAba,
-      data: dateBR,
+      data_evento: dateInfo.iso,
       horario,
+      horario_inicio_min: win.startMin,
+      horario_fim_min: win.endMin,
       responsavel_grupo: respGrupo,
       servico,
-      pagantes: adultos,
+      pagantes_pax: adultos,
+      criancas,
+      cortesias,
       reembarque,
+      forma_pagamento: payload.forma_pagamento || null,
+      telefone_contato: payload.telefone_contato || null,
       status,
-      observacoes: obsFinal
+      cancelado: false,
+      observacoes: obsFinal,
+      origem: "whatsapp_ia"
     };
 
-    let savedToSheets = false;
-    let sheetsError = "";
-
-    if (appsScriptUrl) {
-      try {
-        const resp = await fetch(appsScriptUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(sheetPayload)
-        });
-        if (resp.ok) {
-          const json = await resp.json().catch(() => null);
-          if (!json || json.ok !== false) {
-            savedToSheets = true;
-          } else {
-            sheetsError = json.erro || "Erro no Apps Script.";
-          }
-        } else {
-          sheetsError = `HTTP ${resp.status}`;
-        }
-      } catch (err) {
-        sheetsError = err.message || String(err);
-      }
-    }
-
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    const protoId = `AG-${pad(now.getDate())}${pad(now.getMonth() + 1)}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-
-    const rawRec = {
-      ID: protoId,
-      Aba: targetAba,
-      Data: dateBR,
-      Horario: horario,
-      Responsavel_Grupo: respGrupo,
-      Servico: servico,
-      Pagantes_Pax: String(adultos),
-      Reembarque: reembarque,
-      Status: status,
-      Observacoes: obsFinal
-    };
-
-    if (!savedToSheets) {
-      const pending = loadPendingLocalBookings();
-      pending.push(rawRec);
-      savePendingLocalBookings(pending);
-    }
-
-    cachedSnapshot = null;
-    const normalized = normalizeSheetRecord(rawRec, targetAba, protoId, savedToSheets ? "google_sheets" : "local_pendente");
+    const inserted = await supabaseRestFetch("POST", "", insertRow, { Prefer: "return=representation" });
+    const rowObj = Array.isArray(inserted) ? inserted[0] : inserted;
+    const normalized = normalizeDbRow(rowObj);
 
     return {
       ok: true,
-      gravado_google_sheets: savedToSheets,
-      pendente_sincronizacao: !savedToSheets,
-      erro_apps_script: sheetsError,
+      gravado_supabase: true,
       aba: targetAba,
-      spreadsheet_url: sheetsConfig.spreadsheetUrl,
       agendamento: normalized
     };
   }
 
   function escapeCsvCell(val) {
     const s = String(val == null ? "" : val).replace(/\r?\n/g, " ");
-    if (s.includes(",") || s.includes('"')) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
+    if (s.includes(",") || s.includes('"')) return '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
 
-  function buildRowTsvForSheets(row) {
-    const cols = [
-      row.Data || "",
-      row.Horario || "?",
-      row.Responsavel_Grupo || "",
-      row.Servico || "Almoço",
-      row.Pagantes_Pax || "?",
-      row.Reembarque || "?",
-      row.Status || "",
-      row.Observacoes || ""
-    ];
-    return cols.map((c) => String(c).replace(/[\t\r\n]+/g, " ").trim()).join("\t");
-  }
-
   async function triggerCsvDownload() {
-    if (!useDirectGoogleSheets) {
+    if (!useDirectSupabase && !localStorage.getItem(PUBLISHABLE_KEY_STORAGE)) {
       window.location.href = "/api/csv";
       return;
     }
-    const snap = await apiGetBookings(true);
-    const header = "Aba,Data,Horário,Responsável / Grupo,Serviço,Pagantes (Pax),Reembarque,Status,Observações";
-    const lines = (snap.agendamentos || []).map((r) => [
-      r.Aba, r.Data, r.Horario, r.Responsavel_Grupo, r.Servico,
-      r.Pagantes_Pax, r.Reembarque, r.Status, r.Observacoes
-    ].map(escapeCsvCell).join(","));
-    const csv = "\uFEFF" + header + "\r\n" + lines.join("\r\n") + "\r\n";
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "Agendamentos Rancho do Tio Le (Google Sheets).csv";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    try {
+      const snap = await apiGetBookings();
+      const header = "ID,Aba,Data,Horário,Responsável / Grupo,Serviço,Pagantes (Pax),Crianças,Cortesias,Reembarque,Status,Observações";
+      const lines = (snap.agendamentos || []).map((r) => [
+        r.ID, r.Aba, r.Data, r.Horario, r.Responsavel_Grupo, r.Servico,
+        r.Pagantes_Pax, r.Criancas, r.Cortesias, r.Reembarque, r.Status, r.Observacoes
+      ].map(escapeCsvCell).join(","));
+      const csv = "\uFEFF" + header + "\r\n" + lines.join("\r\n") + "\r\n";
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Agendamentos Rancho do Tio Le (Supabase).csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast("Configure a Publishable key do Supabase para exportar os agendamentos.");
+    }
   }
 
   // =========================================================================
-  // LIVE GOOGLE SHEETS DRAWER RENDERING
+  // LIVE SUPABASE DRAWER RENDERING
   // =========================================================================
-  let lastRenderedSnapshot = null;
-
   function renderDrawerTabs(snap) {
     if (!el.sheetTabsBar) return;
     const abas = Array.isArray(snap.abas) ? snap.abas : [];
@@ -1181,7 +949,7 @@
     const filtered = allRows.filter((row) => {
       if (activeDrawerTab !== "ALL" && row.Aba !== activeDrawerTab) return false;
       if (qNorm) {
-        const hay = normalizeText(`${row.Data} ${row.Horario} ${row.Responsavel_Grupo} ${row.Servico} ${row.Status} ${row.Observacoes} ${row.Aba} ${row.Reembarque}`);
+        const hay = normalizeText(`${row.ID} ${row.Data} ${row.Horario} ${row.Responsavel_Grupo} ${row.Servico} ${row.Status} ${row.Observacoes} ${row.Aba} ${row.Reembarque}`);
         return hay.includes(qNorm);
       }
       return true;
@@ -1189,29 +957,26 @@
 
     const activeRows = filtered.filter((r) => !r.Cancelado);
     const totalPax = activeRows.reduce((acc, r) => acc + (Number(r.Pagantes_Num) || 0), 0);
-    const pendingCount = filtered.filter((r) => r.Origem === "local_pendente").length;
 
     el.csvStats.textContent =
-      `Google Sheets ao vivo (${snap.synced_at || nowTimeStr()}) • ` +
+      `Supabase ao vivo (${snap.synced_at || nowTimeStr()}) • ` +
       `${activeRows.length} ativo(s) / ${filtered.length} total • ` +
-      `${totalPax.toLocaleString("pt-BR")} pagantes` +
-      (pendingCount > 0 ? ` • ${pendingCount} pendente(s) de envio` : "");
+      `${totalPax.toLocaleString("pt-BR")} pagantes`;
 
     el.csvList.innerHTML = "";
 
     if (filtered.length === 0) {
-      el.csvList.innerHTML = `<div class="wa-csv-meta">Nenhum agendamento encontrado para este filtro na planilha Google Sheets.</div>`;
+      el.csvList.innerHTML = `<div class="wa-csv-meta">Nenhum agendamento encontrado para este filtro no Supabase.</div>`;
       return;
     }
 
     filtered.forEach((row) => {
       const card = document.createElement("div");
-      card.className = `wa-csv-card${row.Cancelado ? " is-cancelled" : ""}${row.Origem === "local_pendente" ? " is-pending" : ""}`;
+      card.className = `wa-csv-card${row.Cancelado ? " is-cancelled" : ""}${row.Origem === "whatsapp_ia" ? " is-pending" : ""}`;
 
       const statusLower = normalizeText(row.Status);
       let badgeClass = "info";
       if (row.Cancelado) badgeClass = "cancel";
-      else if (row.Origem === "local_pendente") badgeClass = "info";
       else if (statusLower.includes("confirmado") || statusLower.includes("contrato")) badgeClass = "ok";
       else if (statusLower.includes("aguardando") || statusLower.includes("analise") || statusLower.includes("pico") || statusLower.includes("excecao")) {
         badgeClass = "warn";
@@ -1233,46 +998,29 @@
         ${row.Observacoes ? `<div class="wa-csv-meta wa-csv-obs">${escapeHtml(row.Observacoes)}</div>` : ""}
       `;
 
-      if (row.Origem === "local_pendente") {
-        const actionsBar = document.createElement("div");
-        actionsBar.className = "wa-pending-bar";
-        actionsBar.innerHTML = `<span class="wa-pending-note">Salvo localmente (Apps Script não configurado)</span>`;
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "wa-mini-btn";
-        copyBtn.textContent = "Copiar linha p/ Sheets";
-        copyBtn.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(buildRowTsvForSheets(row));
-            showToast("Linha copiada! Cole (Ctrl+V) direto na aba " + row.Aba + " da planilha Google Sheets.");
-          } catch (_) {
-            showToast("Não foi possível copiar automaticamente.");
-          }
-        });
-        actionsBar.appendChild(copyBtn);
-        card.appendChild(actionsBar);
-      }
-
       el.csvList.appendChild(card);
     });
   }
 
-  async function refreshCsvDrawer(forceRefresh = false) {
+  async function refreshCsvDrawer() {
     try {
-      el.csvStats.textContent = "Sincronizando dados ao vivo com Google Sheets...";
-      const data = await apiGetBookings(forceRefresh);
+      el.csvStats.textContent = "Sincronizando dados ao vivo com o Supabase...";
+      const data = await apiGetBookings();
       lastRenderedSnapshot = data;
-      if (el.btnOpenSheetDrawer && data.spreadsheet_url) {
-        el.btnOpenSheetDrawer.href = data.spreadsheet_url;
-      }
-      if (el.menuOpenSheet && data.spreadsheet_url) {
-        el.menuOpenSheet.dataset.url = data.spreadsheet_url;
+      if (el.btnOpenSheetDrawer && data.dashboard_url) {
+        el.btnOpenSheetDrawer.href = data.dashboard_url;
       }
       renderDrawerList(data);
     } catch (err) {
       console.error(err);
-      el.csvStats.textContent = "Não foi possível ler a planilha Google Sheets no momento.";
-      el.csvList.innerHTML = `<div class="wa-csv-meta">Verifique sua conexão com a internet e clique em <strong>Atualizar</strong> para tentar novamente.</div>`;
+      if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
+        el.csvStats.textContent = "Aguardando Publishable key do Supabase (sb_publishable_...).";
+        el.csvList.innerHTML = `<div class="wa-csv-meta">Cole a chave pública <strong>Publishable key</strong> do projeto <code>dfvqawrcpdfpcosczcql</code> na seção <strong>Conexão Supabase</strong> abaixo (ou em <code>supabase-config.json</code>) e clique em <strong>Salvar</strong>.</div>`;
+        if (el.supabaseKeyDetails) el.supabaseKeyDetails.open = true;
+      } else {
+        el.csvStats.textContent = "Não foi possível conectar ao Supabase no momento.";
+        el.csvList.innerHTML = `<div class="wa-csv-meta">Verifique a conexão e a chave pública configurada, depois clique em <strong>Atualizar</strong>.</div>`;
+      }
     }
   }
 
@@ -1311,7 +1059,6 @@
     const n = normalizeText(raw);
     const today = getTodayRef();
 
-    // YYYY-MM-DD
     const isoMatch = raw.match(/\b(202[6-9]|2030)-(\d{1,2})-(\d{1,2})\b/);
     if (isoMatch) {
       const y = parseInt(isoMatch[1], 10);
@@ -1322,7 +1069,6 @@
       }
     }
 
-    // DD/MM/YYYY or DD/MM/YY
     const fullMatch = raw.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
     if (fullMatch) {
       const d = parseInt(fullMatch[1], 10);
@@ -1334,7 +1080,6 @@
       }
     }
 
-    // DD/MM without year
     const shortMatch = raw.match(/\b(\d{1,2})\/(\d{1,2})\b/);
     if (shortMatch) {
       const d = parseInt(shortMatch[1], 10);
@@ -1348,7 +1093,6 @@
       }
     }
 
-    // Written date: "20 de dezembro", "04 de janeiro de 2027"
     const written = n.match(/\b(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?\b/);
     if (written && MONTHS_MAP[written[2]]) {
       const d = parseInt(written[1], 10);
@@ -1372,7 +1116,7 @@
       dt.setDate(dt.getDate() + 1);
       return formatDateBR(dt);
     }
-    if (/\bhoje\b/.test(n) && (state.expectingField === "data_evento" || /\b(reservar|vaga|disponi|horario|almoco|grupo|hoje as|agenda|planilha)\b/.test(n))) {
+    if (/\bhoje\b/.test(n) && (state.expectingField === "data_evento" || /\b(reservar|vaga|disponi|horario|almoco|grupo|hoje as|agenda|planilha|supabase)\b/.test(n))) {
       return formatDateBR(today);
     }
 
@@ -1503,15 +1247,9 @@
 
   function extractService(raw) {
     const n = normalizeText(raw);
-    if (/\bcombo\b/.test(n) || (/\bcafe\b/.test(n) && /\balmoco\b/.test(n))) {
-      return "Café + Almoço";
-    }
-    if (/\bcafe da manha\b/.test(n) || /\bdesjejum\b/.test(n) || (state.expectingField === "servico" && /\bcafe\b/.test(n))) {
-      return "Café da Manhã";
-    }
-    if (/\balmoco\b/.test(n) || /\bbuffet\b/.test(n) || /\bfogao a lenha\b/.test(n)) {
-      return "Almoço";
-    }
+    if (/\bcombo\b/.test(n) || (/\bcafe\b/.test(n) && /\balmoco\b/.test(n))) return "Café + Almoço";
+    if (/\bcafe da manha\b/.test(n) || /\bdesjejum\b/.test(n) || (state.expectingField === "servico" && /\bcafe\b/.test(n))) return "Café da Manhã";
+    if (/\balmoco\b/.test(n) || /\bbuffet\b/.test(n) || /\bfogao a lenha\b/.test(n)) return "Almoço";
     return null;
   }
 
@@ -1618,37 +1356,35 @@
   }
 
   // =========================================================================
-  // DIRECT SHEET QUERY / CONSULTATION DETECTOR (Consulta e Leitura de Dados)
+  // DIRECT SUPABASE QUERY / CONSULTATION DETECTOR
   // =========================================================================
-  function detectDirectSheetQuery(raw) {
+  function detectDirectDbQuery(raw) {
     const n = normalizeText(raw);
     const wantsNewBooking = /\b(quero reservar|gostaria de reservar|fazer uma reserva|fazer reserva|agendar um grupo|reservar para|novo agendamento|nova reserva|cotar|orcamento)\b/.test(n);
     if (wantsNewBooking) return null;
 
-    // 1. Consulta explícita de reserva/agendamento/planilha/agenda
     const isLookupVerb = /\b(consultar|consulta|ver|listar|lista|mostrar|buscar|busca|procurar|checar|verificar|status|quais|quantos|quantas|resumo)\b/.test(n);
-    const isSheetTopic = /\b(reserva|reservas|agendamento|agendamentos|planilha|agenda|google sheets|grupos agendados|programacao)\b/.test(n);
+    const isDbTopic = /\b(reserva|reservas|agendamento|agendamentos|planilha|agenda|supabase|banco|grupos agendados|programacao)\b/.test(n);
 
-    if (!isLookupVerb || !isSheetTopic) return null;
+    if (!isLookupVerb || !isDbTopic) return null;
 
     const dateFound = extractDate(raw);
     const monthTab = !dateFound ? extractMonthTabQuery(raw) : null;
 
-    // Tenta extrair nome específico do grupo/responsável (ex.: "reserva da Fernanda", "agendamento do Eberth", "status da reserva CJ Trip's")
     let nameQuery = "";
     const nameMatch = raw.match(/(?:reserva|reservas|agendamento|agendamentos|grupo)\s+(?:de|da|do|das|dos|pelo|pela)\s+([A-Za-zÀ-ú0-9'\s.&/-]{2,45})/i)
-      || raw.match(/(?:reserva|reservas|agendamento|agendamentos)\s+(?!(?:de|da|do|das|dos|em|no|na|para|dia|hoje|amanha|tem|com|na|da|do|para)\b)([A-Za-zÀ-ú0-9'\s.&/-]{2,45})/i);
+      || raw.match(/(?:reserva|reservas|agendamento|agendamentos)\s+(?!(?:de|da|do|das|dos|em|no|na|para|dia|hoje|amanha|tem|com)\b)([A-Za-zÀ-ú0-9'\s.&/-]{2,45})/i);
 
     if (nameMatch) {
       let candidate = nameMatch[1].trim()
-        .replace(/\b(no|na|para|em|dia|da planilha|na planilha|planilha|agenda|google sheets|janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|202[6-9]|2030|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b.*$/i, "")
+        .replace(/\b(no|na|para|em|dia|da planilha|na planilha|planilha|agenda|supabase|banco|janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|202[6-9]|2030|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b.*$/i, "")
         .replace(/[?!.,;:]+$/g, "")
         .trim();
       const candNorm = normalizeText(candidate);
       const stopWords = new Set([
         "planilha", "agenda", "reservas", "reserva", "agendamentos", "agendamento",
         "grupos", "grupo", "dia", "hoje", "amanha", "mes", "disponibilidade",
-        "vagas", "horarios", "horario", "dados", "todos", "todas", "google", "sheets",
+        "vagas", "horarios", "horario", "dados", "todos", "todas", "supabase", "banco",
         "janeiro", "fevereiro", "marco", "abril", "maio", "junho",
         "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"
       ]);
@@ -1657,30 +1393,23 @@
       }
     }
 
-    if (nameQuery) {
-      return { type: "by_name", q: nameQuery, date: dateFound, aba: monthTab };
-    }
-    if (dateFound) {
-      return { type: "by_date", date: dateFound };
-    }
-    if (monthTab) {
-      return { type: "by_month", aba: monthTab };
-    }
+    if (nameQuery) return { type: "by_name", q: nameQuery, date: dateFound, aba: monthTab };
+    if (dateFound) return { type: "by_date", date: dateFound };
+    if (monthTab) return { type: "by_month", aba: monthTab };
     return { type: "overview" };
   }
 
-  async function runDirectSheetQuery(queryInfo) {
+  async function runDirectDbQuery(queryInfo) {
     if (queryInfo.type === "by_name") {
       const res = await apiSearchBookings({
         q: queryInfo.q,
         data: queryInfo.date || "",
-        aba: queryInfo.aba || "",
-        forceRefresh: true
+        aba: queryInfo.aba || ""
       });
       const list = res.agendamentos || [];
       if (list.length === 0) {
         return (
-          `Consultei a nossa planilha do Google Sheets ao vivo agora, mas não encontrei nenhum agendamento com *"${queryInfo.q}"*` +
+          `Consultei o nosso banco de agendamentos no *Supabase* agora, mas não encontrei nenhum registro com *"${queryInfo.q}"*` +
           (queryInfo.date ? ` para o dia *${queryInfo.date}*` : "") +
           `.\n\nVocê pode me passar outra parte do nome do responsável/agência ou a *data exata* (DD/MM/AAAA) para eu verificar novamente?`
         );
@@ -1690,22 +1419,22 @@
         const reemb = r.Reembarque === "S" ? "Sim" : r.Reembarque === "N" ? "Não" : r.Reembarque;
         const pax = r.Pax_Indefinido ? "A confirmar (?)" : `${r.Pagantes_Pax} pagantes`;
         return (
-          `• *${r.Data}* às *${r.Horario}* — *${r.Responsavel_Grupo}*\n` +
+          `• *${r.Data}* às *${r.Horario}* — *${r.Responsavel_Grupo}* _(${r.ID})_\n` +
           `  _${r.Servico} • ${pax} • Reembarque: ${reemb} • Status: ${r.Status} (${r.Aba})_` +
           (r.Observacoes ? `\n  Obs.: ${r.Observacoes.slice(0, 180)}${r.Observacoes.length > 180 ? "..." : ""}` : "")
         );
       });
 
-      const extra = list.length > 8 ? `\n\n_Mostrando 8 de ${list.length} registros. Você pode ver a lista completa clicando no ícone de calendário no topo._` : "";
+      const extra = list.length > 8 ? `\n\n_Mostrando 8 de ${list.length} registros. Você pode ver todos clicando no ícone de calendário no topo._` : "";
       return (
-        `📋 Consultei nossa planilha *Google Sheets* ao vivo e encontrei *${list.length} registro(s)* para *"${queryInfo.q}"*:\n\n` +
+        `📋 Consultei nossa base *Supabase* ao vivo e encontrei *${list.length} registro(s)* para *"${queryInfo.q}"*:\n\n` +
         lines.join("\n\n") +
         extra
       );
     }
 
     if (queryInfo.type === "by_date") {
-      const avail = await apiCheckAvailability(queryInfo.date, "", 0, true);
+      const avail = await apiCheckAvailability(queryInfo.date, "", 0);
       if (!avail || !avail.ok) {
         return `Não consegui interpretar a data informada. Pode enviar no formato *DD/MM/AAAA* (ex.: 19/12/2026)?`;
       }
@@ -1713,7 +1442,7 @@
       const dataLabel = `*${avail.data}* (${avail.dia_semana})`;
       if (reservas.length === 0) {
         return (
-          `📅 Consultei a planilha *Google Sheets* ao vivo para ${dataLabel} _(aba ${avail.aba_mes})_:\n\n` +
+          `📅 Consultei nossa base *Supabase* ao vivo para ${dataLabel} _(${avail.aba_mes})_:\n\n` +
           `Não há grupos agendados nesse dia até o momento! Horários livres de *11h00 até 15h20* _(lembrando que a faixa de pico é de 12h00 às 14h00)_.`
         );
       }
@@ -1723,11 +1452,11 @@
         const reemb = r.reembarque === "S" ? " • Reembarque: Sim" : r.reembarque === "N" ? " • Sem reembarque" : "";
         return `• *${r.horario}* — ${r.grupo} (${r.servico}, *${pax}*${reemb}) — _${r.status}_`;
       });
-      const extra = reservas.length > 14 ? `\n_... e mais ${reservas.length - 14} grupo(s) no painel da planilha._` : "";
+      const extra = reservas.length > 14 ? `\n_... e mais ${reservas.length - 14} grupo(s) no painel lateral._` : "";
       const foraPico = (avail.horarios_fora_pico || []).map(formatTimeBR);
 
       return (
-        `📅 Consultei a planilha *Google Sheets* ao vivo para ${dataLabel} _(aba ${avail.aba_mes})_:\n` +
+        `📅 Consultei nossa base *Supabase* ao vivo para ${dataLabel} _(${avail.aba_mes})_:\n` +
         `Total ativo no dia: *${reservas.length} grupo(s)* | *${avail.total_pax_no_dia} pagantes confirmados*` +
         (avail.grupos_sem_horario_no_dia > 0 ? ` _(${avail.grupos_sem_horario_no_dia} grupo(s) ainda sem horário definido)_` : "") +
         `\n\n${lines.join("\n")}${extra}` +
@@ -1736,28 +1465,27 @@
     }
 
     if (queryInfo.type === "by_month") {
-      const res = await apiSearchBookings({ aba: queryInfo.aba, forceRefresh: true });
+      const res = await apiSearchBookings({ aba: queryInfo.aba });
       const active = (res.agendamentos || []).filter((r) => !r.Cancelado);
       if (active.length === 0) {
-        return `📅 Consultei a planilha *Google Sheets* ao vivo para *${queryInfo.aba}* e não há agendamentos ativos cadastrados nessa aba até o momento.`;
+        return `📅 Consultei nossa base *Supabase* para *${queryInfo.aba}* e não há agendamentos ativos cadastrados nesse mês até o momento.`;
       }
       const totalPax = active.reduce((acc, r) => acc + (Number(r.Pagantes_Num) || 0), 0);
       const lines = active.slice(0, 12).map((r) => `• *${r.Data}* (${r.Horario}) — ${r.Responsavel_Grupo} — *${r.Pagantes_Pax} pax* _(${r.Status})_`);
-      const extra = active.length > 12 ? `\n_... e mais ${active.length - 12} agendamento(s) visíveis no painel da planilha._` : "";
+      const extra = active.length > 12 ? `\n_... e mais ${active.length - 12} agendamento(s) visíveis no painel lateral._` : "";
       return (
-        `📋 Resumo ao vivo da aba *${queryInfo.aba}* no *Google Sheets*:\n` +
+        `📋 Resumo ao vivo de *${queryInfo.aba}* no *Supabase*:\n` +
         `*${active.length} grupo(s) ativo(s)* • *${totalPax.toLocaleString("pt-BR")} pagantes*\n\n` +
         lines.join("\n") + extra
       );
     }
 
-    // Overview geral de todas as abas
-    const snap = await apiGetBookings(true);
+    const snap = await apiGetBookings();
     const abasLines = (snap.abas || []).map((a) => `• *${a.name}:* ${a.registros} registro(s) • ${Number(a.pax_ativos || 0).toLocaleString("pt-BR")} pagantes ativos`);
     return (
-      `📊 Consultei nossa planilha *Google Sheets* ao vivo agora _(${snap.synced_at})_:\n\n` +
+      `📊 Consultei nossa base *Supabase* ao vivo agora _(${snap.synced_at})_:\n\n` +
       abasLines.join("\n") +
-      `\n\nSe quiser consultar uma *data específica*, um *mês* ou o *nome de um grupo*, é só me mandar por aqui — ou abrir a planilha completa clicando no ícone de calendário lá em cima! 😊`
+      `\n\nSe quiser consultar uma *data específica*, um *mês* ou o *nome de um grupo*, é só me mandar por aqui — ou abrir a agenda completa clicando no ícone de calendário lá em cima! 😊`
     );
   }
 
@@ -1785,12 +1513,12 @@
   }
 
   // =========================================================================
-  // MESSAGE BUILDERS (Warm Campos do Jordão Hospitality + WhatsApp Formatting)
+  // MESSAGE BUILDERS
   // =========================================================================
   function buildWelcomeMessage() {
     return (
       `Olá! Tudo bem? Seja muito bem-vindo(a) ao *Restaurante Rancho do Tio Lé*, aqui em Campos do Jordão! 😊\n\n` +
-      `Como posso te ajudar hoje? Você está planejando uma visita em família, quer reservar para um grupo/excursão ou gostaria de consultar algum agendamento na nossa planilha?`
+      `Como posso te ajudar hoje? Você está planejando uma visita em família, quer reservar para um grupo/excursão ou gostaria de consultar algum agendamento?`
     );
   }
 
@@ -1811,7 +1539,7 @@
     if (is2027) {
       return (
         `Para datas a partir de *01/01/2027*, a nossa tabela tarifária está em atualização e os valores estão sujeitos a reajuste — por isso não podemos garantir as tarifas de 2026 para 2027.\n\n` +
-        `Mesmo assim, já posso coletar todos os dados do seu grupo, consultar nossa agenda no Google Sheets e encaminhar para o nosso time comercial te enviar a cotação vigente de 2027! 🤝`
+        `Mesmo assim, já posso coletar todos os dados do seu grupo, consultar nossa agenda no Supabase e encaminhar para o nosso time comercial te enviar a cotação vigente de 2027! 🤝`
       );
     }
     return (
@@ -1840,7 +1568,7 @@
       const sugestoes = (avail.horarios_sugeridos || []).slice(-4).map(formatTimeBR).join(", ");
       parts.push(
         `⏰ Sobre o horário *${formatTimeBR(avail.horario_solicitado)}*: o último horário permitido para chegada de grupos é *15h20*, pois encerramos o atendimento às *15h30*.\n` +
-        (sugestoes ? `Consultei nossa planilha Google Sheets para ${dataLabel} e temos opções antes do limite, como: *${sugestoes}*. Qual horário ficaria melhor para vocês?` : `Qual horário até *15h20* ficaria melhor para o grupo?`)
+        (sugestoes ? `Consultei nossa agenda no Supabase para ${dataLabel} e temos opções antes do limite, como: *${sugestoes}*. Qual horário ficaria melhor para vocês?` : `Qual horário até *15h20* ficaria melhor para o grupo?`)
       );
       return parts.join("\n\n");
     }
@@ -1855,7 +1583,7 @@
     if (avail.reembarques_na_janela > 0) {
       extraNotes.push(`já existe(m) ${avail.reembarques_na_janela} grupo(s) com reembarque nessa janela — vaga de embarque sujeita à validação do Salão`);
     }
-    const obsComplemento = extraNotes.length > 0 ? `\n_Observação da planilha: ${extraNotes.join("; ")}._` : "";
+    const obsComplemento = extraNotes.length > 0 ? `\n_Observação da agenda: ${extraNotes.join("; ")}._` : "";
 
     if (avail.nivel === "lotado" || avail.nivel === "contencao_pico") {
       const altList = (avail.horarios_fora_pico && avail.horarios_fora_pico.length > 0
@@ -1865,18 +1593,18 @@
 
       if (avail.nivel === "contencao_pico") {
         parts.push(
-          `⚠️ Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*.\n` +
+          `⚠️ Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*.\n` +
           `Esse horário está na nossa *faixa de pico (12h00 às 14h00)* e já apresenta *alta ocupação / contenção* no salão (*${avail.ocupacao_atual_janela_1h} pagantes* já agendados nessa janela de 1h, dentro dos 250 lugares compartilhados com clientes avulsos). Por isso, *não posso prometer vaga* nesse horário agora.${obsComplemento}`
         );
       } else {
         parts.push(
-          `⚠️ Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*: já há *${avail.ocupacao_atual_janela_1h} pagantes* programados nessa janela de 1 hora, ultrapassando nossa capacidade total de *250 lugares*.${obsComplemento}`
+          `⚠️ Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}*: já há *${avail.ocupacao_atual_janela_1h} pagantes* programados nessa janela de 1 hora, ultrapassando nossa capacidade total de *250 lugares*.${obsComplemento}`
         );
       }
 
       if (altList.length > 0) {
         parts.push(
-          `Para garantir uma experiência mais tranquila ao grupo, na planilha temos horários mais livres como: *${altList.join(", ")}*.\n` +
+          `Para garantir uma experiência mais tranquila ao grupo, na agenda temos horários mais livres como: *${altList.join(", ")}*.\n` +
           `Você gostaria de ajustar para um desses horários, ou prefere que eu registre a solicitação no horário atual apenas para análise de encaixe pelo time Comercial e de Salão (sem garantia prévia)?`
         );
       }
@@ -1886,11 +1614,11 @@
     if (avail.horario_solicitado) {
       if (avail.faixa_pico) {
         parts.push(
-          `Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, no momento, há disponibilidade preliminar (*${avail.ocupacao_atual_janela_1h} pagantes* agendados nessa janela). Como é *faixa de pico (12h00–14h00)*${avail.fim_de_semana ? " em fim de semana" : ""}, a confirmação definitiva fica sempre com o nosso time Comercial e de Salão.${obsComplemento}`
+          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e, no momento, há disponibilidade preliminar (*${avail.ocupacao_atual_janela_1h} pagantes* agendados nessa janela). Como é *faixa de pico (12h00–14h00)*${avail.fim_de_semana ? " em fim de semana" : ""}, a confirmação definitiva fica sempre com o nosso time Comercial e de Salão.${obsComplemento}`
         );
       } else {
         parts.push(
-          `Ótima notícia! Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e o horário está com disponibilidade preliminar livre (*${avail.ocupacao_atual_janela_1h} lugares* ocupados nessa janela). 😊${obsComplemento}`
+          `Ótima notícia! Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} às *${formatTimeBR(avail.horario_solicitado)}* e o horário está com disponibilidade preliminar livre (*${avail.ocupacao_atual_janela_1h} lugares* ocupados nessa janela). 😊${obsComplemento}`
         );
       }
     } else {
@@ -1902,12 +1630,12 @@
         const resumo = comHorario.slice(0, 8).map((r) => `${r.horario} (${r.pax_raw === "?" ? "?" : r.pax_raw + " pax"})`).join(", ");
         const mais = comHorario.length > 8 ? ` e mais ${comHorario.length - 8}` : "";
         parts.push(
-          `Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel}: já temos *${bookedCount} grupo(s)* na programação (*${avail.total_pax_no_dia} pagantes* no dia${resumo ? `: ${resumo}${mais}` : ""}).${obsComplemento}\n` +
+          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel}: já temos *${bookedCount} grupo(s)* na programação (*${avail.total_pax_no_dia} pagantes* no dia${resumo ? `: ${resumo}${mais}` : ""}).${obsComplemento}\n` +
           `Horários com melhor fluidez no salão: *${(foraPico.length ? foraPico : todos).join(", ")}* _(lembrando que o último horário de chegada é *15h20*)_.`
         );
       } else {
         parts.push(
-          `Consultei nossa planilha *Google Sheets* ao vivo para ${dataLabel} e o dia está bem tranquilo até o momento! Temos horários livres de *11h00 até 15h20* _(lembrando que a faixa de pico é entre 12h00 e 14h00)_.`
+          `Consultei nossa agenda no *Supabase* ao vivo para ${dataLabel} e o dia está bem tranquilo até o momento! Temos horários livres de *11h00 até 15h20* _(lembrando que a faixa de pico é entre 12h00 e 14h00)_.`
         );
       }
     }
@@ -1970,7 +1698,7 @@
     const has = (k) => keys.includes(k);
 
     if (has("data_evento") && has("horario_chegada") && has("pessoas")) {
-      return "Para eu já consultar nossa planilha de agendamentos, me conta para qual *data* e *horário* vocês estão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊";
+      return "Para eu já consultar nossa agenda de reservas, me conta para qual *data* e *horário* vocês estão pensando em vir, e quantas *pessoas* seriam mais ou menos? 😊";
     }
     if (has("data_evento") && has("horario_chegada")) {
       return "Para qual *data* e *horário* vocês estão planejando a chegada do grupo? _(Lembrando que recebemos grupos até às 15h20.)_";
@@ -2043,7 +1771,7 @@
       `• *Responsável:* ${b.nome_responsavel}\n` +
       `• *Agência / Grupo:* ${b.empresa_agencia}\n` +
       `• *Contato:* ${b.telefone_contato}\n` +
-      `• *Data:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} _(aba ${getTabNameForDate(b.data_evento)})_\n` +
+      `• *Data:* ${b.data_evento}${b.data_info && b.data_info.dia_semana ? ` (${b.data_info.dia_semana})` : ""} _(${getTabNameForDate(b.data_evento)})_\n` +
       `• *Horário previsto:* ${formatTimeBR(b.horario_chegada)}\n` +
       `• *Serviço:* ${b.servico}\n` +
       `• *Adultos pagantes:* ${b.adultos}\n` +
@@ -2055,7 +1783,7 @@
       `• *Estimativa adultos:* ${valorDisplay} _(bebidas e sobremesas à parte)_` +
       obsText +
       (extraNotes.length ? `\n\n${extraNotes.join("\n")}` : "") +
-      `\n\nPosso registrar essa solicitação na nossa agenda e encaminhar para o time *Comercial e de Salão* confirmar em definitivo? 🤝`
+      `\n\nPosso registrar essa solicitação automaticamente no nosso sistema e encaminhar para o time *Comercial e de Salão* confirmar em definitivo? 🤝`
     );
   }
 
@@ -2072,30 +1800,30 @@
     const n = normalizeText(text);
     const flags = detectSpecialRequests(text);
     const replies = [];
-    let didCheckSheet = false;
+    let didCheckDb = false;
 
     try {
-      // 0. If user mentions voice/audio/attachments
+      // 0. Voice/audio/attachments
       if (flags.asksAudioOrAttachment) {
         replies.push(
           `Por aqui nosso atendimento funciona *exclusivamente por mensagens de texto digitadas* — não recebemos áudios nem anexos. Pode ficar à vontade para digitar as informações por aqui mesmo que eu já te ajudo! 😊`
         );
       }
 
-      // 0.5. Direct consultation / reading of the live Google Sheet (any stage except final "sim" confirm)
+      // 0.5. Direct Supabase consultation / reading
       if (state.stage !== "confirm") {
-        const directQuery = detectDirectSheetQuery(text);
+        const directQuery = detectDirectDbQuery(text);
         if (directQuery) {
-          didCheckSheet = true;
-          const queryReply = await runDirectSheetQuery(directQuery);
+          didCheckDb = true;
+          const queryReply = await runDirectDbQuery(directQuery);
           replies.push(queryReply);
-          await botSay(replies, didCheckSheet);
+          await botSay(replies, didCheckDb);
           state.isProcessing = false;
           return;
         }
       }
 
-      // 1. Handle completed state restart / new inquiry
+      // 1. Completed state restart / new inquiry
       if (state.stage === "completed") {
         if (/\b(nova reserva|outro grupo|outro agendamento|mais um|consultar|outra data|preco|valor)\b/.test(n)) {
           const prevName = state.booking.nome_responsavel;
@@ -2109,7 +1837,7 @@
           state.booking.telefone_contato = prevPhone;
         } else {
           replies.push(
-            `Se precisar consultar outra data, verificar algum agendamento na planilha ou fazer uma nova reserva de grupo, é só me chamar por aqui! Será um prazer receber vocês no Rancho do Tio Lé. 😊`
+            `Se precisar consultar outra data, verificar algum agendamento ou fazer uma nova reserva de grupo, é só me chamar por aqui! Será um prazer receber vocês no Rancho do Tio Lé. 😊`
           );
           await botSay(replies);
           state.isProcessing = false;
@@ -2117,7 +1845,7 @@
         }
       }
 
-      // 2. Confirmation Stage (waiting for final "sim" to register)
+      // 2. Confirmation Stage (insert automatically into Supabase)
       if (state.stage === "confirm") {
         if (flags.isAffirmative) {
           const b = state.booking;
@@ -2150,7 +1878,7 @@
             status = "Aguardando reembarque";
           }
 
-          didCheckSheet = true;
+          didCheckDb = true;
           const savedRes = await apiSaveBooking({
             tipo_cliente: b.tipo_cliente,
             nome_responsavel: b.nome_responsavel,
@@ -2169,24 +1897,19 @@
             status: status
           });
 
-          const protoId = savedRes && savedRes.agendamento ? savedRes.agendamento.ID : "AG-REGISTRADO";
+          const protoId = savedRes && savedRes.agendamento ? savedRes.agendamento.ID : "SB-REGISTRADO";
           const targetAba = (savedRes && savedRes.aba) || getTabNameForDate(b.data_evento);
-          const syncNote = savedRes && savedRes.gravado_google_sheets
-            ? `• *Planilha Google Sheets:* gravado diretamente na aba *${targetAba}* ✅`
-            : `• *Planilha Google Sheets (aba ${targetAba}):* registrado na fila pendente do painel lateral _(clique em "Copiar linha p/ Sheets" ou ative o Apps Script para gravação automática)_`;
-
-          await refreshCsvDrawer(true);
+          await refreshCsvDrawer();
 
           replies.push(
-            `Prontinho! Já deixei sua solicitação registrada sob o código *${protoId}* e encaminhei tudo para o nosso time *Comercial e de Salão*. 😊\n\n` +
+            `Prontinho! Sua solicitação foi gravada automaticamente na nossa base *Supabase* sob o código *${protoId}* (${targetAba}) e encaminhada ao nosso time *Comercial e de Salão*. ✅😊\n\n` +
             `• *Status atual:* ${status}\n` +
-            `${syncNote}\n` +
             `• *Próximo passo:* Nossa equipe vai validar direitinho e entrar em contato pelo *${b.telefone_contato}* para a confirmação definitiva.\n\n` +
             `Só lembrando para o planejamento de vocês que o tempo médio de permanência no salão é de cerca de *1 hora* (podendo se estender um pouco se houver fila). Qualquer coisa que precisar, é só me chamar por aqui! 🤝`
           );
 
           state.stage = "completed";
-          await botSay(replies, didCheckSheet);
+          await botSay(replies, didCheckDb);
           state.isProcessing = false;
           return;
         } else if (flags.isNegative) {
@@ -2202,7 +1925,7 @@
         state.stage = "collecting";
       }
 
-      // 3. Triage Stage (FILTRO INICIAL — OBRIGATÓRIO antes da tabela de grupos)
+      // 3. Triage Stage
       const explicitGroup =
         state.segment === "grupo" ||
         /\b(grupo|excursao|agencia|guia|empresa|onibus|van|turismo|confraternizacao|evento|excursoes|grupos|reservar para|reserva de grupo|escola|escolar|igreja|melhor idade|caravana|turma|corporativ|trabalho|fretado)\b/.test(n);
@@ -2319,7 +2042,6 @@
         }
       }
 
-      // 5a. Attempt to mix payment modalities
       if (parsedPay.mixedAttempt) {
         replies.push(
           `Sobre a forma de pagamento: *não é permitido misturar modalidades* no mesmo grupo (por exemplo, parte pagar antecipado a R$ 64,00 e parte pagar separado no caixa a R$ 68,00).\n\n` +
@@ -2332,7 +2054,6 @@
         if (!is2027) b.forma_pagamento = parsedPay.modality;
       }
 
-      // 5b. Courtesy exception / policy
       if (flags.asksCourtesyException) {
         b.hasException = true;
         if (!b.observacoes.some((o) => o.includes("exceção"))) {
@@ -2354,21 +2075,18 @@
         );
       }
 
-      // 5c. Drinks & desserts
       if (flags.asksDrinksOrDessert) {
         replies.push(
           `*Bebidas e sobremesas* não estão inclusas no buffet e são cobradas à parte. As *sobremesas* saem a *R$ 69,90/kg*. 😊`
         );
       }
 
-      // 5d. Children pricing
       if (flags.asksChildren && !flags.asksPrices && parsedCounts.criancas === null) {
         replies.push(
           `As *crianças* pagam no quilo: *R$ 99,90/kg* (*R$ 9,99 a cada 100g*). Elas não entram na tarifa fechada adulta (R$ 64/R$ 68) e não contam para o cálculo de cortesias.`
         );
       }
 
-      // 5e. City Tour note
       if (flags.mentionsCityTour) {
         if (!b.observacoes.some((o) => o.includes("City Tour"))) {
           b.observacoes.push("Grupo mencionou passeio/City Tour na sequência");
@@ -2378,20 +2096,17 @@
         );
       }
 
-      // 5f. Breakfast / Combo rule
       if (parsedService === "Café da Manhã" || parsedService === "Café + Almoço") {
         replies.push(
           `Anotado: *${parsedService}*! Para café da manhã ou combo para grupos, eu vou coletar os dados completos (data, horário, quantidade de pessoas, reembarque e contato) e verificar a *disponibilidade e condição atualizada* junto à nossa equipe comercial antes de confirmar valores ou fechamento. 😊`
         );
       }
 
-      // 5g. 2027 mention without full date yet
       if (flags.mentions2027 && !parsedDate) {
         replies.push(buildGroupPricingTable(true));
         state.sentPricingTable = true;
       }
 
-      // 5h. Group pricing table
       const is2027Date = parsedDate && /\/(202[7-9]|2030)$/.test(parsedDate);
       if ((!state.sentPricingTable || flags.asksPrices) && !flags.mentions2027) {
         if (parsedService !== "Café da Manhã" && parsedService !== "Café + Almoço") {
@@ -2400,12 +2115,12 @@
         }
       }
 
-      // 6. REAL-TIME GOOGLE SHEETS AVAILABILITY CHECK
+      // 6. REAL-TIME SUPABASE AVAILABILITY CHECK
       const timeToCheck = parsedTime || b.horario_chegada || "";
       if (b.data_evento && (dateOrTimeChanged || flags.asksAvailability || (parsedCounts.adultos !== null && b.horario_chegada))) {
-        didCheckSheet = true;
+        didCheckDb = true;
         const estPessoas = (b.adultos || 0) + (b.criancas || 0) + calcCourtesies(b.adultos || 0);
-        const avail = await apiCheckAvailability(b.data_evento, timeToCheck, estPessoas, false);
+        const avail = await apiCheckAvailability(b.data_evento, timeToCheck, estPessoas);
 
         if (avail && avail.ok) {
           b.data_info = {
@@ -2415,27 +2130,22 @@
           };
           b.availability = avail;
 
-          if (avail.ano_2027_ou_posterior) {
-            b.forma_pagamento = null;
-          }
-
-          if (avail.bloqueio_horario_limite || avail.nivel === "lotado") {
-            b.horario_chegada = null;
-          }
+          if (avail.ano_2027_ou_posterior) b.forma_pagamento = null;
+          if (avail.bloqueio_horario_limite || avail.nivel === "lotado") b.horario_chegada = null;
 
           const availMsg = buildAvailabilityFeedback(avail);
           if (availMsg) replies.push(availMsg);
 
           if (avail.nivel === "contencao_pico" && !b.peakHoldRequested) {
             state.expectingField = "horario_chegada";
-            await botSay(replies, didCheckSheet);
+            await botSay(replies, didCheckDb);
             state.isProcessing = false;
             return;
           }
 
           if (avail.bloqueio_horario_limite || avail.nivel === "lotado") {
             state.expectingField = "horario_chegada";
-            await botSay(replies, didCheckSheet);
+            await botSay(replies, didCheckDb);
             state.isProcessing = false;
             return;
           }
@@ -2452,20 +2162,20 @@
         }
       }
 
-      // 7. Check missing checklist items
+      // 7. Missing checklist items
       const missing = getMissingChecklistItems();
       if (missing.length === 0) {
-        if (!didCheckSheet && b.data_evento && b.horario_chegada) {
-          didCheckSheet = true;
+        if (!didCheckDb && b.data_evento && b.horario_chegada) {
+          didCheckDb = true;
           const totalPax = (b.adultos || 0) + (b.criancas || 0) + calcCourtesies(b.adultos || 0);
-          const avail = await apiCheckAvailability(b.data_evento, b.horario_chegada, totalPax, true);
+          const avail = await apiCheckAvailability(b.data_evento, b.horario_chegada, totalPax);
           if (avail && avail.ok) {
             b.availability = avail;
             if ((avail.nivel === "contencao_pico" && !b.peakHoldRequested) || avail.nivel === "lotado") {
               replies.push(buildAvailabilityFeedback(avail));
               if (avail.nivel === "lotado") b.horario_chegada = null;
               state.expectingField = "horario_chegada";
-              await botSay(replies, didCheckSheet);
+              await botSay(replies, didCheckDb);
               state.isProcessing = false;
               return;
             }
@@ -2481,12 +2191,18 @@
         }
       }
 
-      await botSay(replies, didCheckSheet);
+      await botSay(replies, didCheckDb);
     } catch (err) {
       console.error(err);
-      await botSay(
-        `Desculpe, tive uma instabilidade momentânea ao consultar a planilha no Google Sheets. Pode tentar enviar novamente? 😊`
-      );
+      if (err && (err.code === "MISSING_SUPABASE_KEY" || String(err.message).includes("publishableKey"))) {
+        await botSay(
+          `Ainda falta configurar a chave pública (*Publishable key* \`sb_publishable_...\`) do *Supabase* em *Dados do contato > Conexão Supabase* (ou em \`supabase-config.json\`) para consultar e salvar agendamentos ao vivo.`
+        );
+      } else {
+        await botSay(
+          `Desculpe, tive uma instabilidade momentânea ao comunicar com o banco *Supabase*. Pode tentar enviar novamente? 😊`
+        );
+      }
     } finally {
       state.isProcessing = false;
     }
@@ -2509,7 +2225,6 @@
     }
   });
 
-  // Strictly block file/image paste or drag-and-drop
   el.messageInput.addEventListener("paste", (e) => {
     const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
     if (items.some((it) => it.kind === "file")) {
@@ -2537,18 +2252,17 @@
     handleUserMessage(val);
   });
 
-  // Drawer controls
   function toggleDrawer(forceOpen) {
     const shouldOpen = typeof forceOpen === "boolean" ? forceOpen : !el.infoDrawer.classList.contains("open");
     el.infoDrawer.classList.toggle("open", shouldOpen);
-    if (shouldOpen) refreshCsvDrawer(false);
+    if (shouldOpen) refreshCsvDrawer();
   }
 
   el.btnOpenContactInfo.addEventListener("click", () => toggleDrawer(true));
   el.btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
   el.btnHeaderCsv.addEventListener("click", () => toggleDrawer());
   el.btnToggleCsvSidebar.addEventListener("click", () => toggleDrawer());
-  el.btnRefreshCsv.addEventListener("click", () => refreshCsvDrawer(true));
+  el.btnRefreshCsv.addEventListener("click", () => refreshCsvDrawer());
 
   if (el.sheetSearchInput) {
     el.sheetSearchInput.addEventListener("input", (e) => {
@@ -2557,30 +2271,30 @@
     });
   }
 
-  if (el.btnSaveAppsScript && el.appsScriptInput) {
-    el.btnSaveAppsScript.addEventListener("click", async () => {
-      const url = el.appsScriptInput.value.trim();
-      if (url && !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(url)) {
-        showToast("Informe uma URL válida do Google Apps Script (terminando em /exec) ou deixe vazio.");
+  if (el.btnSaveSupabaseKey && el.supabaseKeyInput) {
+    el.btnSaveSupabaseKey.addEventListener("click", async () => {
+      const key = el.supabaseKeyInput.value.trim();
+      if (isUnsafePrivateKey(key)) {
+        showToast("Por segurança, não use chave secret/sbp_ aqui! Use apenas a Publishable key (sb_publishable_...).");
         return;
       }
-      localStorage.setItem(APPS_SCRIPT_STORAGE_KEY, url);
-      sheetsConfig.appsScriptUrl = url;
-      if (!useDirectGoogleSheets) {
+      localStorage.setItem(PUBLISHABLE_KEY_STORAGE, key);
+      sbConfig.publishableKey = key;
+      if (!useDirectSupabase) {
         try {
           await fetch("/api/config", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ appsScriptUrl: url })
+            body: JSON.stringify({ publishableKey: key })
           });
         } catch (_) {}
       }
-      updateAppsScriptStatusUI();
-      showToast(url ? "URL do Google Apps Script salva! Novas reservas serão gravadas direto na planilha." : "URL removida (modo leitura ao vivo + fila local).");
+      updateSupabaseKeyStatusUI();
+      showToast(key ? "Publishable key salva! Sincronizando agendamentos do Supabase..." : "Chave removida.");
+      if (key) refreshCsvDrawer();
     });
   }
 
-  // Header menu
   el.btnHeaderMenu.addEventListener("click", (e) => {
     e.stopPropagation();
     el.headerDropdown.hidden = !el.headerDropdown.hidden;
@@ -2598,7 +2312,7 @@
   if (el.menuOpenSheet) {
     el.menuOpenSheet.addEventListener("click", () => {
       el.headerDropdown.hidden = true;
-      window.open(sheetsConfig.spreadsheetUrl || SHEETS_DEFAULTS.spreadsheetUrl, "_blank", "noopener,noreferrer");
+      window.open(sbConfig.dashboardUrl || SUPABASE_DEFAULTS.dashboardUrl, "_blank", "noopener,noreferrer");
     });
   }
 
@@ -2609,7 +2323,7 @@
 
   if (el.btnDownloadCsvDrawer) {
     el.btnDownloadCsvDrawer.addEventListener("click", (e) => {
-      if (useDirectGoogleSheets) {
+      if (useDirectSupabase || localStorage.getItem(PUBLISHABLE_KEY_STORAGE)) {
         e.preventDefault();
         triggerCsvDownload();
       }
@@ -2650,8 +2364,8 @@
     document.body.classList.add("wa-dark");
   }
 
-  ensureSheetsConfig().then(() => {
-    refreshCsvDrawer(true);
+  ensureSupabaseConfig().then(() => {
+    refreshCsvDrawer();
   });
 
   botSay(buildWelcomeMessage()).then(() => {

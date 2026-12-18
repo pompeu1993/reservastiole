@@ -6,61 +6,100 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $BaseDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ConfigPath = Join-Path $BaseDir "sheets-config.json"
-$PendingPath = Join-Path $BaseDir "agendamentos-pendentes.json"
+$ConfigPath = Join-Path $BaseDir "supabase-config.json"
 $Utf8Bom = New-Object System.Text.UTF8Encoding($true)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-$DefaultSpreadsheetId = "1gEt3r2IqUG9jXX9daJzIub0whu9hVv0dWnLIWJnz810"
-$DefaultSpreadsheetUrl = "https://docs.google.com/spreadsheets/d/$DefaultSpreadsheetId/edit?usp=sharing"
-$DefaultSpreadsheetTitle = "Contingência Agendamentos - Rancho do Tio Lé"
-$DefaultFallbackTabs = @(
-    @{ gid = "0"; name = "DEZEMBRO 2026" },
-    @{ gid = "202701"; name = "JANEIRO 2027" },
-    @{ gid = "1598483308"; name = "MARÇO 2027" },
-    @{ gid = "1021205289"; name = "JULHO 2027" }
-)
+$DefaultProjectRef = "dfvqawrcpdfpcosczcql"
+$DefaultSupabaseUrl = "https://dfvqawrcpdfpcosczcql.supabase.co"
+$DefaultTableName = "agendamentos"
+$DefaultDashboardUrl = "https://supabase.com/dashboard/project/dfvqawrcpdfpcosczcql/editor"
 
-$script:SheetsCache = $null
-$script:SheetsCacheTime = [DateTime]::MinValue
-$script:CacheTtlSeconds = 15
-
-function Load-SheetsConfig {
+function Load-SupabaseConfig {
     $cfg = [ordered]@{
-        spreadsheetId    = $DefaultSpreadsheetId
-        spreadsheetUrl   = $DefaultSpreadsheetUrl
-        spreadsheetTitle = $DefaultSpreadsheetTitle
-        appsScriptUrl    = ""
-        fallbackTabs     = $DefaultFallbackTabs
+        projectRef     = $DefaultProjectRef
+        supabaseUrl    = $DefaultSupabaseUrl
+        publishableKey = ""
+        tableName      = $DefaultTableName
+        dashboardUrl   = $DefaultDashboardUrl
     }
     if (Test-Path -LiteralPath $ConfigPath) {
         try {
             $raw = [System.IO.File]::ReadAllText($ConfigPath, [System.Text.Encoding]::UTF8)
             $parsed = $raw | ConvertFrom-Json
-            if ($parsed.spreadsheetId) { $cfg.spreadsheetId = [string]$parsed.spreadsheetId }
-            if ($parsed.spreadsheetUrl) { $cfg.spreadsheetUrl = [string]$parsed.spreadsheetUrl }
-            if ($parsed.spreadsheetTitle) { $cfg.spreadsheetTitle = [string]$parsed.spreadsheetTitle }
-            if ($null -ne $parsed.appsScriptUrl) { $cfg.appsScriptUrl = ([string]$parsed.appsScriptUrl).Trim() }
-            if ($parsed.fallbackTabs -and $parsed.fallbackTabs.Count -gt 0) {
-                $tabs = @()
-                foreach ($t in $parsed.fallbackTabs) {
-                    $tabs += @{ gid = [string]$t.gid; name = [string]$t.name }
-                }
-                $cfg.fallbackTabs = $tabs
-            }
+            if ($parsed.projectRef) { $cfg.projectRef = ([string]$parsed.projectRef).Trim() }
+            if ($parsed.supabaseUrl) { $cfg.supabaseUrl = ([string]$parsed.supabaseUrl).Trim().TrimEnd("/") }
+            if ($null -ne $parsed.publishableKey) { $cfg.publishableKey = ([string]$parsed.publishableKey).Trim() }
+            if ($parsed.tableName) { $cfg.tableName = ([string]$parsed.tableName).Trim() }
+            if ($parsed.dashboardUrl) { $cfg.dashboardUrl = ([string]$parsed.dashboardUrl).Trim() }
         } catch {
-            Write-Warning "Falha ao ler sheets-config.json: $($_.Exception.Message)"
+            Write-Warning "Falha ao ler supabase-config.json: $($_.Exception.Message)"
         }
+    }
+    if ([string]::IsNullOrWhiteSpace($cfg.publishableKey) -and -not [string]::IsNullOrWhiteSpace($env:SUPABASE_PUBLISHABLE_KEY)) {
+        $cfg.publishableKey = $env:SUPABASE_PUBLISHABLE_KEY.Trim()
     }
     return $cfg
 }
 
-function Save-AppsScriptUrl([string]$url) {
-    $cfg = Load-SheetsConfig
-    $cfg.appsScriptUrl = if ($null -eq $url) { "" } else { $url.Trim() }
+function Test-IsUnsafePrivateKey([string]$key) {
+    if ([string]::IsNullOrWhiteSpace($key)) { return $false }
+    $k = $key.Trim()
+    return ($k -match "^sb_secret_" -or $k -match "^sbp_")
+}
+
+function Save-PublishableKey([string]$key) {
+    $clean = if ($null -eq $key) { "" } else { $key.Trim() }
+    if (Test-IsUnsafePrivateKey $clean) {
+        throw "Chave inválida para cliente público: use apenas a Publishable key (sb_publishable_...) ou anon key, nunca sb_secret_ ou sbp_."
+    }
+    $cfg = Load-SupabaseConfig
+    $cfg.publishableKey = $clean
     $json = $cfg | ConvertTo-Json -Depth 6
     [System.IO.File]::WriteAllText($ConfigPath, $json + "`r`n", $Utf8NoBom)
     return $cfg
+}
+
+function Build-SupabaseHeaders([string]$apiKey, $extra = @{}) {
+    $headers = @{
+        "apikey" = $apiKey
+        "Accept" = "application/json"
+    }
+    # Chaves publishable modernas (sb_publishable_...) vão apenas no header apikey;
+    # somente chaves JWT legadas (eyJ...) usam Authorization: Bearer.
+    if ($apiKey -match "^eyJ") {
+        $headers["Authorization"] = "Bearer $apiKey"
+    }
+    foreach ($k in $extra.Keys) {
+        $headers[$k] = $extra[$k]
+    }
+    return $headers
+}
+
+function Invoke-SupabaseRest([string]$method, [string]$queryString = "", $bodyObj = $null, [string]$overrideKey = "", $extraHeaders = @{}) {
+    $cfg = Load-SupabaseConfig
+    $apiKey = if (-not [string]::IsNullOrWhiteSpace($overrideKey)) { $overrideKey.Trim() } else { $cfg.publishableKey }
+    if ([string]::IsNullOrWhiteSpace($apiKey)) {
+        throw "Chave pública do Supabase (publishableKey) não configurada em supabase-config.json."
+    }
+    if (Test-IsUnsafePrivateKey $apiKey) {
+        throw "Chave privada detectada. Configure apenas a Publishable key (sb_publishable_...)."
+    }
+
+    $uri = "$($cfg.supabaseUrl)/rest/v1/$($cfg.tableName)"
+    if (-not [string]::IsNullOrWhiteSpace($queryString)) {
+        $uri += "?" + $queryString.TrimStart("?")
+    }
+
+    $headers = Build-SupabaseHeaders $apiKey $extraHeaders
+
+    if ($null -ne $bodyObj) {
+        $jsonBody = $bodyObj | ConvertTo-Json -Depth 6
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
+        return Invoke-RestMethod -Uri $uri -Method $method -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bytes -TimeoutSec 20
+    } else {
+        return Invoke-RestMethod -Uri $uri -Method $method -Headers $headers -TimeoutSec 20
+    }
 }
 
 function Remove-Diacritics([string]$text) {
@@ -80,76 +119,10 @@ function Normalize-Key([string]$text) {
     return (Remove-Diacritics $text).ToLowerInvariant().Trim()
 }
 
-function Download-Utf8String([string]$url) {
-    $wc = New-Object System.Net.WebClient
-    $wc.Encoding = [System.Text.Encoding]::UTF8
-    $wc.Headers.Add("User-Agent", "RanchoTioLe-WhatsApp-Server/2.0")
-    $wc.Headers.Add("Cache-Control", "no-cache")
-    try {
-        return $wc.DownloadString($url)
-    } finally {
-        $wc.Dispose()
-    }
-}
-
-function Parse-Rfc4180Csv([string]$csvText) {
-    $rows = New-Object System.Collections.ArrayList
-    if ([string]::IsNullOrEmpty($csvText)) { return $rows }
-
-    $text = $csvText.TrimStart([char]0xFEFF)
-    $len = $text.Length
-    $currentRow = New-Object System.Collections.ArrayList
-    $field = New-Object System.Text.StringBuilder
-    $inQuotes = $false
-
-    for ($i = 0; $i -lt $len; $i++) {
-        $c = $text[$i]
-        if ($inQuotes) {
-            if ($c -eq '"') {
-                if (($i + 1) -lt $len -and $text[$i + 1] -eq '"') {
-                    [void]$field.Append('"')
-                    $i++
-                } else {
-                    $inQuotes = $false
-                }
-            } else {
-                [void]$field.Append($c)
-            }
-        } else {
-            if ($c -eq '"') {
-                $inQuotes = $true
-            } elseif ($c -eq ',') {
-                [void]$currentRow.Add($field.ToString())
-                [void]$field.Clear()
-            } elseif ($c -eq "`r") {
-                if (($i + 1) -lt $len -and $text[$i + 1] -eq "`n") { $i++ }
-                [void]$currentRow.Add($field.ToString())
-                [void]$field.Clear()
-                [void]$rows.Add(@($currentRow.ToArray()))
-                $currentRow.Clear()
-            } elseif ($c -eq "`n") {
-                [void]$currentRow.Add($field.ToString())
-                [void]$field.Clear()
-                [void]$rows.Add(@($currentRow.ToArray()))
-                $currentRow.Clear()
-            } else {
-                [void]$field.Append($c)
-            }
-        }
-    }
-
-    if ($field.Length -gt 0 -or $currentRow.Count -gt 0) {
-        [void]$currentRow.Add($field.ToString())
-        [void]$rows.Add(@($currentRow.ToArray()))
-    }
-
-    return $rows
-}
-
 function Normalize-DateBR([string]$dateStr) {
     if ([string]::IsNullOrWhiteSpace($dateStr)) { return "" }
     $s = $dateStr.Trim()
-    if ($s -match "^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$") {
+    if ($s -match "^(\d{4})[-/](\d{1,2})[-/](\d{1,2})") {
         $y = [int]$Matches[1]; $mo = [int]$Matches[2]; $d = [int]$Matches[3]
         if ($d -ge 1 -and $d -le 31 -and $mo -ge 1 -and $mo -le 12) {
             return ("{0:D2}/{1:D2}/{2:D4}" -f $d, $mo, $y)
@@ -188,7 +161,6 @@ function Get-DateInfo([string]$dateBR) {
             isWeekend  = $isWeekend
             dayName    = $dayNames[$dow.ToString()]
             iso        = $dt.ToString("yyyy-MM-dd")
-            sortKey    = $dt.ToString("yyyyMMdd")
         }
     } catch {
         return @{ valid = $false }
@@ -217,38 +189,25 @@ function Parse-TimeToMinutes([string]$timeStr) {
 
 function Parse-HorarioWindow([string]$rawTime) {
     if ([string]::IsNullOrWhiteSpace($rawTime)) {
-        return @{ hasTime = $false; startMin = -1; endMin = -1; isRange = $false }
+        return @{ hasTime = $false; startMin = $null; endMin = $null }
     }
     $s = (Remove-Diacritics $rawTime).Trim()
-
-    # Range: "11h as 12h", "11h30 as 12h00", "12h45 as 13h00", "19h as 23h", "17h - 23h"
     if ($s -match "(?i)(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:as|a|-|–|—)\s*(\d{1,2})\s*(?:h|:)?\s*(\d{2})?") {
-        $h1 = [int]$Matches[1]
-        $m1 = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
-        $h2 = [int]$Matches[3]
-        $m2 = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
+        $h1 = [int]$Matches[1]; $m1 = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+        $h2 = [int]$Matches[3]; $m2 = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
         if ($h1 -ge 0 -and $h1 -le 23 -and $h2 -ge 0 -and $h2 -le 23) {
             $startMin = ($h1 * 60) + $m1
             $rawEnd = ($h2 * 60) + $m2
             if ($rawEnd -le $startMin) { $rawEnd = $startMin + 60 }
-            # Se a diferença < 60 min (ex: "11h30 às 12h00", "12h45 às 13h00"), representa janela de chegada + 1h de permanência.
-            # Se >= 60 min (ex: "11h às 12h", "19h às 23h"), representa a janela explícita de permanência no salão.
             $endMin = if (($rawEnd - $startMin) -lt 60) { $rawEnd + 60 } else { $rawEnd }
-            return @{ hasTime = $true; startMin = $startMin; endMin = $endMin; isRange = $true }
+            return @{ hasTime = $true; startMin = $startMin; endMin = [Math]::Min(1440, $endMin) }
         }
     }
-
-    # Single time: "12h30", "13h", "12:00", "~11h45"
-    if ($s -match "(?i)^~?\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?$") {
-        $h = [int]$Matches[1]
-        $m = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
-        if ($h -ge 0 -and $h -le 23 -and $m -ge 0 -and $m -le 59) {
-            $startMin = ($h * 60) + $m
-            return @{ hasTime = $true; startMin = $startMin; endMin = ($startMin + 60); isRange = $false }
-        }
+    $single = Parse-TimeToMinutes $s
+    if ($single -ge 0) {
+        return @{ hasTime = $true; startMin = $single; endMin = [Math]::Min(1440, $single + 60) }
     }
-
-    return @{ hasTime = $false; startMin = -1; endMin = -1; isRange = $false }
+    return @{ hasTime = $false; startMin = $null; endMin = $null }
 }
 
 function Format-MinutesHHMM([int]$mins) {
@@ -267,254 +226,95 @@ function Format-TimeDisplayBR([string]$rawTime) {
     return $t
 }
 
-function Discover-GoogleSheetTabs($cfg) {
-    $tabs = New-Object System.Collections.ArrayList
-    $seen = @{}
-    $url = "https://docs.google.com/spreadsheets/d/$($cfg.spreadsheetId)/htmlview?_t=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
-    try {
-        $html = Download-Utf8String $url
-        $matches = [regex]::Matches($html, 'items\.push\(\{name:\s*"([^"]+)"[^}]*?gid:\s*"([0-9]+)"')
-        foreach ($m in $matches) {
-            $rawName = $m.Groups[1].Value
-            # Unescape JSON unicode sequences if any
-            $name = [regex]::Replace($rawName, '\\u([0-9a-fA-F]{4})', { param($x) [char][Convert]::ToInt32($x.Groups[1].Value, 16) })
-            $gid = $m.Groups[2].Value
-            if (-not $seen.ContainsKey($gid)) {
-                $seen[$gid] = $true
-                [void]$tabs.Add(@{ gid = $gid; name = $name })
-            }
-        }
-    } catch {
-        Write-Warning "Falha ao descobrir abas via htmlview (usando abas padrão): $($_.Exception.Message)"
-    }
-
-    if ($tabs.Count -eq 0) {
-        foreach ($ft in $cfg.fallbackTabs) {
-            [void]$tabs.Add(@{ gid = [string]$ft.gid; name = [string]$ft.name })
-        }
-    }
-    return @($tabs.ToArray())
-}
-
-function Load-PendingBookings {
-    $items = New-Object System.Collections.ArrayList
-    if (-not (Test-Path -LiteralPath $PendingPath)) { return $items }
-    try {
-        $raw = [System.IO.File]::ReadAllText($PendingPath, [System.Text.Encoding]::UTF8)
-        if ([string]::IsNullOrWhiteSpace($raw)) { return $items }
-        $parsed = $raw | ConvertFrom-Json
-        if ($parsed -is [System.Collections.IEnumerable] -and -not ($parsed -is [string])) {
-            foreach ($p in $parsed) { [void]$items.Add($p) }
-        } elseif ($null -ne $parsed) {
-            [void]$items.Add($parsed)
-        }
-    } catch {
-        Write-Warning "Erro ao ler agendamentos-pendentes.json: $($_.Exception.Message)"
-    }
-    return $items
-}
-
-function Save-PendingBookings($list) {
-    $arr = @()
-    foreach ($item in $list) { $arr += $item }
-    $json = ConvertTo-Json -InputObject $arr -Depth 6
-    [System.IO.File]::WriteAllText($PendingPath, $json + "`r`n", $Utf8NoBom)
-}
-
-function Normalize-SheetRecord($rawObj, [string]$abaName, [string]$idValue, [string]$origem) {
-    $dateBR = Normalize-DateBR ([string]$rawObj.Data)
-    if ([string]::IsNullOrWhiteSpace($dateBR)) { return $null }
-
-    $horarioRaw = if ([string]::IsNullOrWhiteSpace([string]$rawObj.Horario)) { "?" } else { ([string]$rawObj.Horario).Trim() }
-    $win = Parse-HorarioWindow $horarioRaw
-
-    $resp = ([string]$rawObj.Responsavel_Grupo).Trim()
-    $servico = if ([string]::IsNullOrWhiteSpace([string]$rawObj.Servico)) { "Almoço" } else { ([string]$rawObj.Servico).Trim() }
-    $paxStr = ([string]$rawObj.Pagantes_Pax).Trim()
-    $reembStr = if ([string]::IsNullOrWhiteSpace([string]$rawObj.Reembarque)) { "?" } else { ([string]$rawObj.Reembarque).Trim() }
-    $status = if ([string]::IsNullOrWhiteSpace([string]$rawObj.Status)) { "Aguardando confirmação" } else { ([string]$rawObj.Status).Trim() }
-    $obs = ([string]$rawObj.Observacoes).Trim()
-
-    $paxNum = 0
-    $paxClean = $paxStr -replace "\.", ""
-    $hasPax = [int]::TryParse($paxClean, [ref]$paxNum)
-    $paxIndefinido = -not $hasPax
-
-    # Trata linhas onde o número de pagantes foi digitado na coluna Reembarque por deslocamento (ex: Christian Hurbano -> Pax=?, Reembarque=46)
-    if ($paxIndefinido -and ($reembStr -match "^\d{1,4}$")) {
-        $paxNum = [int]$reembStr
-        $paxStr = $reembStr
-        $reembStr = "?"
-        $paxIndefinido = $false
-    }
-
-    if ($paxIndefinido) {
-        $paxStr = "?"
-        $paxNum = 0
-    }
-
-    $cancelado = ($status -match "(?i)cancelad")
+function Normalize-DbRow($row) {
+    $dateBR = Normalize-DateBR ([string]$row.data_evento)
     $dateInfo = Get-DateInfo $dateBR
 
+    $hasStart = ($null -ne $row.horario_inicio_min -and "$($row.horario_inicio_min)" -ne "")
+    $hasEnd = ($null -ne $row.horario_fim_min -and "$($row.horario_fim_min)" -ne "")
+    $startMin = if ($hasStart) { [int]$row.horario_inicio_min } else { -1 }
+    $endMin = if ($hasEnd) { [int]$row.horario_fim_min } elseif ($hasStart) { [Math]::Min(1440, $startMin + 60) } else { -1 }
+
+    $paxIndefinido = ($null -eq $row.pagantes_pax -or "$($row.pagantes_pax)" -eq "")
+    $paxNum = if ($paxIndefinido) { 0 } else { [int]$row.pagantes_pax }
+    $paxStr = if ($paxIndefinido) { "?" } else { [string]$paxNum }
+
     return [ordered]@{
-        ID                = $idValue
-        Aba               = $abaName
-        Origem            = $origem
+        ID                = "SB-$($row.id)"
+        Db_ID             = [int64]$row.id
+        Aba               = [string]$row.aba
+        Origem            = if ($row.origem) { [string]$row.origem } else { "supabase" }
         Data              = $dateBR
-        Data_ISO          = if ($dateInfo.valid) { $dateInfo.iso } else { "" }
+        Data_ISO          = if ($dateInfo.valid) { $dateInfo.iso } else { [string]$row.data_evento }
         Dia_Semana        = if ($dateInfo.valid) { $dateInfo.dayName } else { "" }
-        Horario           = $horarioRaw
-        Horario_HHMM      = if ($win.hasTime) { Format-MinutesHHMM $win.startMin } else { "" }
-        Tem_Horario       = $win.hasTime
-        StartMin          = $win.startMin
-        EndMin            = $win.endMin
-        Responsavel_Grupo = if ([string]::IsNullOrWhiteSpace($resp)) { "Grupo sem identificação" } else { $resp }
-        Servico           = $servico
+        Horario           = if ($row.horario) { [string]$row.horario } else { "?" }
+        Horario_HHMM      = if ($hasStart) { Format-MinutesHHMM $startMin } else { "" }
+        Tem_Horario       = $hasStart
+        StartMin          = $startMin
+        EndMin            = $endMin
+        Responsavel_Grupo = if ($row.responsavel_grupo) { [string]$row.responsavel_grupo } else { "Grupo sem identificação" }
+        Servico           = if ($row.servico) { [string]$row.servico } else { "Almoço" }
         Pagantes_Pax      = $paxStr
         Pagantes_Num      = $paxNum
         Pax_Indefinido    = $paxIndefinido
-        Reembarque        = $reembStr
-        Status            = $status
-        Cancelado         = $cancelado
-        Observacoes       = $obs
+        Criancas          = if ($null -ne $row.criancas) { [int]$row.criancas } else { 0 }
+        Cortesias         = if ($null -ne $row.cortesias) { [int]$row.cortesias } else { 0 }
+        Reembarque        = if ($row.reembarque) { [string]$row.reembarque } else { "?" }
+        Forma_Pagamento   = if ($row.forma_pagamento) { [string]$row.forma_pagamento } else { "" }
+        Telefone_Contato  = if ($row.telefone_contato) { [string]$row.telefone_contato } else { "" }
+        Status            = if ($row.status) { [string]$row.status } else { "Aguardando confirmação" }
+        Cancelado         = [bool]$row.cancelado
+        Observacoes       = if ($row.observacoes) { [string]$row.observacoes } else { "" }
+        Created_At        = if ($row.created_at) { [string]$row.created_at } else { "" }
     }
 }
 
-function Fetch-GoogleSheetsSnapshot([bool]$forceRefresh = $false) {
-    $now = [DateTime]::UtcNow
-    if (-not $forceRefresh -and $null -ne $script:SheetsCache -and (($now - $script:SheetsCacheTime).TotalSeconds -lt $script:CacheTtlSeconds)) {
-        return $script:SheetsCache
-    }
+function Fetch-SupabaseSnapshot([string]$overrideKey = "") {
+    $cfg = Load-SupabaseConfig
+    $rawRows = Invoke-SupabaseRest "GET" "select=*&order=data_evento.asc,horario_inicio_min.asc.nullslast,id.asc" $null $overrideKey
+    $arr = New-Object System.Collections.ArrayList
+    $tabsOrder = New-Object System.Collections.ArrayList
+    $tabsMap = @{}
 
-    $cfg = Load-SheetsConfig
-    $tabs = Discover-GoogleSheetTabs $cfg
-    $allRows = New-Object System.Collections.ArrayList
-    $tabsMeta = New-Object System.Collections.ArrayList
-    $counter = 0
-    $ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($null -ne $rawRows) {
+        $list = if ($rawRows -is [System.Array]) { $rawRows } else { @($rawRows) }
+        foreach ($r in $list) {
+            $rec = Normalize-DbRow $r
+            [void]$arr.Add($rec)
 
-    foreach ($tab in $tabs) {
-        $gid = $tab.gid
-        $tabName = $tab.name
-        $csvText = $null
-
-        $exportUrl = "https://docs.google.com/spreadsheets/d/$($cfg.spreadsheetId)/export?format=csv&gid=$gid&_t=$ts"
-        $gvizUrl = "https://docs.google.com/spreadsheets/d/$($cfg.spreadsheetId)/gviz/tq?tqx=out:csv&gid=$gid&_t=$ts"
-
-        try {
-            $csvText = Download-Utf8String $exportUrl
-        } catch {
-            try {
-                $csvText = Download-Utf8String $gvizUrl
-            } catch {
-                Write-Warning "Falha ao baixar aba '$tabName' (gid=$gid): $($_.Exception.Message)"
-                continue
-            }
-        }
-
-        $parsed = Parse-Rfc4180Csv $csvText
-        $tabCount = 0
-        $tabActivePax = 0
-
-        if ($parsed.Count -gt 1) {
-            $headerRow = $parsed[0]
-            $colMap = @{}
-            for ($c = 0; $c -lt $headerRow.Length; $c++) {
-                $hk = Normalize-Key $headerRow[$c]
-                if ($hk -match "^data") { $colMap["Data"] = $c }
-                elseif ($hk -match "^horario") { $colMap["Horario"] = $c }
-                elseif ($hk -match "responsavel|grupo") { $colMap["Responsavel_Grupo"] = $c }
-                elseif ($hk -match "servico") { $colMap["Servico"] = $c }
-                elseif ($hk -match "pagantes|pax") { $colMap["Pagantes_Pax"] = $c }
-                elseif ($hk -match "reembarque") { $colMap["Reembarque"] = $c }
-                elseif ($hk -match "status") { $colMap["Status"] = $c }
-                elseif ($hk -match "observa") { $colMap["Observacoes"] = $c }
-            }
-
-            $idxData = if ($colMap.ContainsKey("Data")) { $colMap["Data"] } else { 0 }
-            $idxHora = if ($colMap.ContainsKey("Horario")) { $colMap["Horario"] } else { 1 }
-            $idxResp = if ($colMap.ContainsKey("Responsavel_Grupo")) { $colMap["Responsavel_Grupo"] } else { 2 }
-            $idxServ = if ($colMap.ContainsKey("Servico")) { $colMap["Servico"] } else { 3 }
-            $idxPax  = if ($colMap.ContainsKey("Pagantes_Pax")) { $colMap["Pagantes_Pax"] } else { 4 }
-            $idxReem = if ($colMap.ContainsKey("Reembarque")) { $colMap["Reembarque"] } else { 5 }
-            $idxStat = if ($colMap.ContainsKey("Status")) { $colMap["Status"] } else { 6 }
-            $idxObs  = if ($colMap.ContainsKey("Observacoes")) { $colMap["Observacoes"] } else { 7 }
-
-            for ($r = 1; $r -lt $parsed.Count; $r++) {
-                $cols = $parsed[$r]
-                $rawData = if ($idxData -lt $cols.Length) { $cols[$idxData].Trim() } else { "" }
-                if ([string]::IsNullOrWhiteSpace($rawData) -or $rawData -match "(?i)^total") { continue }
-
-                $rawObj = @{
-                    Data              = $rawData
-                    Horario           = if ($idxHora -lt $cols.Length) { $cols[$idxHora] } else { "" }
-                    Responsavel_Grupo = if ($idxResp -lt $cols.Length) { $cols[$idxResp] } else { "" }
-                    Servico           = if ($idxServ -lt $cols.Length) { $cols[$idxServ] } else { "" }
-                    Pagantes_Pax      = if ($idxPax  -lt $cols.Length) { $cols[$idxPax]  } else { "" }
-                    Reembarque        = if ($idxReem -lt $cols.Length) { $cols[$idxReem] } else { "" }
-                    Status            = if ($idxStat -lt $cols.Length) { $cols[$idxStat] } else { "" }
-                    Observacoes       = if ($idxObs  -lt $cols.Length) { $cols[$idxObs]  } else { "" }
+            $abaKey = $rec.Aba
+            if (-not $tabsMap.ContainsKey($abaKey)) {
+                $tabsMap[$abaKey] = [ordered]@{
+                    name       = $abaKey
+                    registros  = 0
+                    pax_ativos = 0
                 }
-
-                $counter++
-                $rec = Normalize-SheetRecord $rawObj $tabName ("GS-{0:D3}" -f $counter) "google_sheets"
-                if ($null -ne $rec) {
-                    [void]$allRows.Add($rec)
-                    $tabCount++
-                    if (-not $rec.Cancelado) { $tabActivePax += $rec.Pagantes_Num }
-                }
+                [void]$tabsOrder.Add($abaKey)
+            }
+            $tabsMap[$abaKey].registros += 1
+            if (-not $rec.Cancelado) {
+                $tabsMap[$abaKey].pax_ativos += [int]$rec.Pagantes_Num
             }
         }
-
-        [void]$tabsMeta.Add([ordered]@{
-            gid        = $gid
-            name       = $tabName
-            registros  = $tabCount
-            pax_ativos = $tabActivePax
-        })
     }
 
-    # Merge any local pending bookings (not yet reflected in Google Sheets)
-    $pending = Load-PendingBookings
-    $pendCount = 0
-    foreach ($p in $pending) {
-        $pDate = Normalize-DateBR ([string]$p.Data)
-        $pResp = ([string]$p.Responsavel_Grupo).Trim()
-        $pHora = ([string]$p.Horario).Trim()
-        $existsInSheet = $false
-        foreach ($existing in $allRows) {
-            if ($existing.Data -eq $pDate -and (Normalize-Key $existing.Responsavel_Grupo) -eq (Normalize-Key $pResp) -and (Normalize-Key $existing.Horario) -eq (Normalize-Key $pHora)) {
-                $existsInSheet = $true
-                break
-            }
-        }
-        if (-not $existsInSheet) {
-            $pendCount++
-            $pId = if ($p.ID) { [string]$p.ID } else { "PEND-{0:D3}" -f $pendCount }
-            $pAba = if ($p.Aba) { [string]$p.Aba } else { Get-TabNameForDate $pDate }
-            $rec = Normalize-SheetRecord $p $pAba $pId "local_pendente"
-            if ($null -ne $rec) { [void]$allRows.Add($rec) }
-        }
+    $abasMeta = New-Object System.Collections.ArrayList
+    foreach ($tk in $tabsOrder) {
+        [void]$abasMeta.Add($tabsMap[$tk])
     }
 
-    $snapshot = [ordered]@{
-        ok                    = $true
-        fonte                 = "google_sheets"
-        spreadsheet_id        = $cfg.spreadsheetId
-        spreadsheet_url       = $cfg.spreadsheetUrl
-        spreadsheet_title     = $cfg.spreadsheetTitle
-        apps_script_configured = -not [string]::IsNullOrWhiteSpace($cfg.appsScriptUrl)
-        synced_at             = (Get-Date).ToString("dd/MM/yyyy HH:mm:ss")
-        capacidade_total      = 250
-        abas                  = @($tabsMeta.ToArray())
-        total_registros       = $allRows.Count
-        pendentes_locais      = $pendCount
-        agendamentos          = @($allRows.ToArray())
+    return [ordered]@{
+        ok               = $true
+        fonte            = "supabase"
+        project_ref      = $cfg.projectRef
+        supabase_url     = $cfg.supabaseUrl
+        dashboard_url    = $cfg.dashboardUrl
+        synced_at        = (Get-Date).ToString("dd/MM/yyyy HH:mm:ss")
+        capacidade_total = 250
+        abas             = @($abasMeta.ToArray())
+        total_registros  = $arr.Count
+        agendamentos     = @($arr.ToArray())
     }
-
-    $script:SheetsCache = $snapshot
-    $script:SheetsCacheTime = $now
-    return $snapshot
 }
 
 function Get-SlotOccupancy($rows, [string]$dateBR, [int]$targetMin) {
@@ -529,22 +329,20 @@ function Get-SlotOccupancy($rows, [string]$dateBR, [int]$targetMin) {
         if ($r.Data -ne $dateBR) { continue }
         if ($r.Cancelado) { continue }
         if (-not $r.Tem_Horario) { continue }
-
-        # Sobreposição de intervalos [startMin, endMin) com [targetMin, targetMin + 60)
         if ($r.StartMin -lt $targetEnd -and $targetMin -lt $r.EndMin) {
             $occupied += [int]$r.Pagantes_Num
             $groupsCount += 1
             if ($r.Pax_Indefinido) { $unknownPaxGroups += 1 }
             if ($r.Reembarque -match "(?i)^s") { $reembarqueCount += 1 }
             [void]$overlapping.Add([ordered]@{
-                id          = $r.ID
-                horario     = $r.Horario
-                grupo       = $r.Responsavel_Grupo
-                servico     = $r.Servico
-                pessoas     = $r.Pagantes_Num
-                pax_raw     = $r.Pagantes_Pax
-                reembarque  = $r.Reembarque
-                status      = $r.Status
+                id         = $r.ID
+                horario    = $r.Horario
+                grupo      = $r.Responsavel_Grupo
+                servico    = $r.Servico
+                pessoas    = $r.Pagantes_Num
+                pax_raw    = $r.Pagantes_Pax
+                reembarque = $r.Reembarque
+                status     = $r.Status
             })
         }
     }
@@ -558,21 +356,25 @@ function Get-SlotOccupancy($rows, [string]$dateBR, [int]$targetMin) {
     }
 }
 
-function Check-Availability([string]$rawDate, [string]$rawTime, [int]$pessoas, [bool]$forceRefresh = $false) {
+function Check-Availability([string]$rawDate, [string]$rawTime, [int]$pessoas, [string]$overrideKey = "") {
     $dateBR = Normalize-DateBR $rawDate
     $dateInfo = Get-DateInfo $dateBR
     if (-not $dateInfo.valid) {
         return @{ ok = $false; erro = "Data inválida. Use o formato DD/MM/AAAA." }
     }
 
-    $snap = Fetch-GoogleSheetsSnapshot $forceRefresh
-    $rows = $snap.agendamentos
+    $rawRows = Invoke-SupabaseRest "GET" "select=*&data_evento=eq.$($dateInfo.iso)&cancelado=eq.false&order=horario_inicio_min.asc.nullslast,id.asc" $null $overrideKey
+    $rows = New-Object System.Collections.ArrayList
+    if ($null -ne $rawRows) {
+        $list = if ($rawRows -is [System.Array]) { $rawRows } else { @($rawRows) }
+        foreach ($r in $list) { [void]$rows.Add((Normalize-DbRow $r)) }
+    }
 
     $capacidadeTotal = 250
     $limiteContencaoPico = 160
-    $picoInicio = 12 * 60       # 12:00
-    $picoFim = 14 * 60          # 14:00
-    $limiteChegada = 15 * 60 + 20 # 15:20
+    $picoInicio = 12 * 60
+    $picoFim = 14 * 60
+    $limiteChegada = 15 * 60 + 20
 
     $reservasDia = New-Object System.Collections.ArrayList
     $gruposSemHorario = 0
@@ -581,27 +383,25 @@ function Check-Availability([string]$rawDate, [string]$rawTime, [int]$pessoas, [
     $totalPaxDia = 0
 
     foreach ($r in $rows) {
-        if ($r.Data -eq $dateBR -and (-not $r.Cancelado)) {
-            $totalPaxDia += [int]$r.Pagantes_Num
-            if ($r.Pax_Indefinido) { $gruposPaxIndefinidoDia += 1 }
-            if (-not $r.Tem_Horario) {
-                $gruposSemHorario += 1
-                $pessoasSemHorario += [int]$r.Pagantes_Num
-            }
-            [void]$reservasDia.Add([ordered]@{
-                id          = $r.ID
-                aba         = $r.Aba
-                horario     = $r.Horario
-                tem_horario = $r.Tem_Horario
-                grupo       = $r.Responsavel_Grupo
-                servico     = $r.Servico
-                pessoas     = $r.Pagantes_Num
-                pax_raw     = $r.Pagantes_Pax
-                reembarque  = $r.Reembarque
-                status      = $r.Status
-                origem      = $r.Origem
-            })
+        $totalPaxDia += [int]$r.Pagantes_Num
+        if ($r.Pax_Indefinido) { $gruposPaxIndefinidoDia += 1 }
+        if (-not $r.Tem_Horario) {
+            $gruposSemHorario += 1
+            $pessoasSemHorario += [int]$r.Pagantes_Num
         }
+        [void]$reservasDia.Add([ordered]@{
+            id          = $r.ID
+            aba         = $r.Aba
+            horario     = $r.Horario
+            tem_horario = $r.Tem_Horario
+            grupo       = $r.Responsavel_Grupo
+            servico     = $r.Servico
+            pessoas     = $r.Pagantes_Num
+            pax_raw     = $r.Pagantes_Pax
+            reembarque  = $r.Reembarque
+            status      = $r.Status
+            origem      = $r.Origem
+        })
     }
 
     $candidateTimes = @("11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:15", "14:30", "15:00", "15:20")
@@ -615,29 +415,27 @@ function Check-Availability([string]$rawDate, [string]$rawTime, [int]$pessoas, [
         $limit = if ($inPeak) { $limiteContencaoPico } else { $capacidadeTotal }
         if (($occ.occupied + $pessoas) -le $limit) {
             [void]$horariosLivres.Add($t)
-            if (-not $inPeak) {
-                [void]$horariosForaPicoLivres.Add($t)
-            }
+            if (-not $inPeak) { [void]$horariosForaPicoLivres.Add($t) }
         }
     }
 
     $result = [ordered]@{
-        ok                        = $true
-        fonte                     = "google_sheets"
-        synced_at                 = $snap.synced_at
-        data                      = $dateBR
-        aba_mes                   = Get-TabNameForDate $dateBR
-        dia_semana                = $dateInfo.dayName
-        fim_de_semana             = $dateInfo.isWeekend
-        ano_2027_ou_posterior     = $dateInfo.is2027Plus
-        capacidade_total          = $capacidadeTotal
-        total_pax_no_dia          = $totalPaxDia
-        grupos_sem_horario_no_dia = $gruposSemHorario
+        ok                         = $true
+        fonte                      = "supabase"
+        synced_at                  = (Get-Date).ToString("dd/MM/yyyy HH:mm:ss")
+        data                       = $dateBR
+        aba_mes                    = Get-TabNameForDate $dateBR
+        dia_semana                 = $dateInfo.dayName
+        fim_de_semana              = $dateInfo.isWeekend
+        ano_2027_ou_posterior      = $dateInfo.is2027Plus
+        capacidade_total           = $capacidadeTotal
+        total_pax_no_dia           = $totalPaxDia
+        grupos_sem_horario_no_dia  = $gruposSemHorario
         pessoas_sem_horario_no_dia = $pessoasSemHorario
-        grupos_pax_indefinido_dia = $gruposPaxIndefinidoDia
-        reservas_no_dia           = @($reservasDia.ToArray())
-        horarios_sugeridos        = @($horariosLivres.ToArray())
-        horarios_fora_pico        = @($horariosForaPicoLivres.ToArray())
+        grupos_pax_indefinido_dia  = $gruposPaxIndefinidoDia
+        reservas_no_dia            = @($reservasDia.ToArray())
+        horarios_sugeridos         = @($horariosLivres.ToArray())
+        horarios_fora_pico         = @($horariosForaPicoLivres.ToArray())
     }
 
     if (-not [string]::IsNullOrWhiteSpace($rawTime)) {
@@ -661,39 +459,35 @@ function Check-Availability([string]$rawDate, [string]$rawTime, [int]$pessoas, [
         $slot = Get-SlotOccupancy $rows $dateBR $reqMin
         $inPeak = ($reqMin -ge $picoInicio -and $reqMin -le $picoFim)
         $projTotal = $slot.occupied + $pessoas
-        $vagasRestantesSalao = [Math]::Max(0, $capacidadeTotal - $slot.occupied)
 
         $result["faixa_pico"] = $inPeak
         $result["ocupacao_atual_janela_1h"] = $slot.occupied
         $result["grupos_na_janela_1h"] = $slot.groupsCount
         $result["grupos_pax_indefinido_janela"] = $slot.unknownPaxGroups
         $result["reembarques_na_janela"] = $slot.reembarqueCount
-        $result["vagas_restantes_salao"] = $vagasRestantesSalao
+        $result["vagas_restantes_salao"] = [Math]::Max(0, $capacidadeTotal - $slot.occupied)
         $result["projecao_com_grupo"] = $projTotal
 
         if ($projTotal -gt $capacidadeTotal) {
             $result["disponivel"] = $false
             $result["alta_ocupacao_pico"] = $inPeak
             $result["nivel"] = "lotado"
-            $result["motivo"] = "A projeção ultrapassa a capacidade total do salão (250 lugares) nesta janela de 1 hora."
         } elseif ($inPeak -and ($slot.occupied -ge 120 -or $projTotal -gt $limiteContencaoPico)) {
             $result["disponivel"] = $false
             $result["alta_ocupacao_pico"] = $true
             $result["nivel"] = "contencao_pico"
-            $result["motivo"] = "Alta ocupação / contenção na faixa de pico (12h00 às 14h00). Não é permitido prometer vaga sem validação do salão e comercial."
         } else {
             $result["disponivel"] = $true
             $result["alta_ocupacao_pico"] = $false
             $result["nivel"] = if ($inPeak) { "disponivel_pico_atencao" } else { "disponivel" }
-            $result["motivo"] = "Horário com disponibilidade preliminar na planilha Google Sheets (sujeito à confirmação definitiva do time Comercial e Salão)."
         }
     }
 
     return $result
 }
 
-function Search-Bookings([string]$query, [string]$dateFilter, [string]$abaFilter, [bool]$forceRefresh = $false) {
-    $snap = Fetch-GoogleSheetsSnapshot $forceRefresh
+function Search-Bookings([string]$query, [string]$dateFilter, [string]$abaFilter, [string]$overrideKey = "") {
+    $snap = Fetch-SupabaseSnapshot $overrideKey
     $qNorm = Normalize-Key $query
     $dateBR = if ([string]::IsNullOrWhiteSpace($dateFilter)) { "" } else { Normalize-DateBR $dateFilter }
     $abaNorm = Normalize-Key $abaFilter
@@ -711,20 +505,20 @@ function Search-Bookings([string]$query, [string]$dateFilter, [string]$abaFilter
 
     return [ordered]@{
         ok               = $true
-        fonte            = "google_sheets"
+        fonte            = "supabase"
         synced_at        = $snap.synced_at
-        spreadsheet_url  = $snap.spreadsheet_url
+        dashboard_url    = $snap.dashboard_url
         total_encontrado = $matched.Count
         agendamentos     = @($matched.ToArray())
     }
 }
 
-function Register-Booking($payload) {
-    $cfg = Load-SheetsConfig
+function Register-Booking($payload, [string]$overrideKey = "") {
     $dateBR = Normalize-DateBR ([string]$payload.data_evento)
-    if ([string]::IsNullOrWhiteSpace($dateBR)) {
-        $dateBR = Normalize-DateBR ([string]$payload.data)
-    }
+    if ([string]::IsNullOrWhiteSpace($dateBR)) { $dateBR = Normalize-DateBR ([string]$payload.data) }
+    $dateInfo = Get-DateInfo $dateBR
+    if (-not $dateInfo.valid) { throw "Data do evento inválida." }
+
     $targetAba = if ($payload.aba) { [string]$payload.aba } else { Get-TabNameForDate $dateBR }
 
     $adultos = 0; [void][int]::TryParse([string]$payload.adultos, [ref]$adultos)
@@ -746,135 +540,80 @@ function Register-Booking($payload) {
         $respNome
     }
 
-    $horario = Format-TimeDisplayBR (if ($payload.horario) { [string]$payload.horario } else { [string]$payload.horario_chegada })
+    $rawHorario = if ($payload.horario) { [string]$payload.horario } else { [string]$payload.horario_chegada }
+    $horario = Format-TimeDisplayBR $rawHorario
+    $win = Parse-HorarioWindow $horario
     $servico = if ($payload.servico) { ([string]$payload.servico).Trim() } else { "Almoço" }
     $reembarque = if ($payload.reembarque) { ([string]$payload.reembarque).Trim() } else { "?" }
     $status = if ($payload.status) { ([string]$payload.status).Trim() } else { "Aguardando confirmação" }
 
-    # Monta observação completa no padrão operacional da planilha
     $obsParts = New-Object System.Collections.ArrayList
     if ($payload.forma_pagamento) {
         $pagText = [string]$payload.forma_pagamento
         if ($payload.valor_estimado_adultos) { $pagText += " (est. $($payload.valor_estimado_adultos))" }
         [void]$obsParts.Add($pagText)
     }
-    if ($criancas -gt 0) {
-        [void]$obsParts.Add("+$criancas criança(s) no quilo (R$ 99,90/kg)")
-    }
-    if ($cortesias -gt 0) {
-        [void]$obsParts.Add("Até $cortesias cortesia(s) pela regra 1/10")
-    }
-    if ($totalSalao -gt 0) {
-        [void]$obsParts.Add("$totalSalao pessoas no total no salão")
-    }
-    if ($payload.telefone_contato) {
-        [void]$obsParts.Add("Contato: $([string]$payload.telefone_contato)")
-    }
-    if ($payload.observacoes) {
-        [void]$obsParts.Add(([string]$payload.observacoes).Trim())
-    }
+    if ($criancas -gt 0) { [void]$obsParts.Add("+$criancas criança(s) no quilo (R$ 99,90/kg)") }
+    if ($cortesias -gt 0) { [void]$obsParts.Add("Até $cortesias cortesia(s) pela regra 1/10") }
+    if ($totalSalao -gt 0) { [void]$obsParts.Add("$totalSalao pessoas no total no salão") }
+    if ($payload.telefone_contato) { [void]$obsParts.Add("Contato: $([string]$payload.telefone_contato)") }
+    if ($payload.observacoes) { [void]$obsParts.Add(([string]$payload.observacoes).Trim()) }
     $obsFinal = ($obsParts.ToArray()) -join " | "
 
-    $sheetPayload = [ordered]@{
-        aba               = $targetAba
-        data              = $dateBR
-        horario           = $horario
-        responsavel_grupo = $respGrupo
-        servico           = $servico
-        pagantes          = $adultos
-        reembarque        = $reembarque
-        status            = $status
-        observacoes       = $obsFinal
+    $insertRow = [ordered]@{
+        aba                = $targetAba
+        data_evento        = $dateInfo.iso
+        horario            = $horario
+        horario_inicio_min = $win.startMin
+        horario_fim_min    = $win.endMin
+        responsavel_grupo  = $respGrupo
+        servico            = $servico
+        pagantes_pax       = $adultos
+        criancas           = $criancas
+        cortesias          = $cortesias
+        reembarque         = $reembarque
+        forma_pagamento    = if ($payload.forma_pagamento) { [string]$payload.forma_pagamento } else { $null }
+        telefone_contato   = if ($payload.telefone_contato) { [string]$payload.telefone_contato } else { $null }
+        status             = $status
+        cancelado          = $false
+        observacoes        = $obsFinal
+        origem             = "whatsapp_ia"
     }
 
-    $scriptUrl = if ($payload.apps_script_url -and -not [string]::IsNullOrWhiteSpace([string]$payload.apps_script_url)) {
-        ([string]$payload.apps_script_url).Trim()
-    } else {
-        $cfg.appsScriptUrl
-    }
-
-    $savedToSheets = $false
-    $sheetsError = ""
-    if (-not [string]::IsNullOrWhiteSpace($scriptUrl)) {
-        try {
-            $jsonBody = $sheetPayload | ConvertTo-Json -Depth 5
-            $respWeb = Invoke-RestMethod -Uri $scriptUrl -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($jsonBody)) -ContentType "text/plain; charset=utf-8" -TimeoutSec 20
-            if ($respWeb -and $respWeb.ok -eq $true) {
-                $savedToSheets = $true
-            } else {
-                $sheetsError = if ($respWeb -and $respWeb.erro) { [string]$respWeb.erro } else { "Resposta inesperada do Apps Script." }
-            }
-        } catch {
-            $sheetsError = $_.Exception.Message
-            Write-Warning "Falha ao gravar no Apps Script: $sheetsError"
-        }
-    }
-
-    $protoId = "AG-" + (Get-Date).ToString("ddMM-HHmm")
-    $normalized = Normalize-SheetRecord ([ordered]@{
-        Data              = $dateBR
-        Horario           = $horario
-        Responsavel_Grupo = $respGrupo
-        Servico           = $servico
-        Pagantes_Pax      = [string]$adultos
-        Reembarque        = $reembarque
-        Status            = $status
-        Observacoes       = $obsFinal
-    }) $targetAba $protoId (if ($savedToSheets) { "google_sheets" } else { "local_pendente" })
-
-    if (-not $savedToSheets) {
-        $pending = Load-PendingBookings
-        [void]$pending.Add([ordered]@{
-            ID                = $protoId
-            Aba               = $targetAba
-            Data              = $dateBR
-            Horario           = $horario
-            Responsavel_Grupo = $respGrupo
-            Servico           = $servico
-            Pagantes_Pax      = [string]$adultos
-            Reembarque        = $reembarque
-            Status            = $status
-            Observacoes       = $obsFinal
-            Registrado_Em     = (Get-Date).ToString("dd/MM/yyyy HH:mm")
-        })
-        Save-PendingBookings $pending
-    }
-
-    # Invalidate cache so next read fetches live data from Google Sheets
-    $script:SheetsCache = $null
+    $inserted = Invoke-SupabaseRest "POST" "" $insertRow $overrideKey @{ "Prefer" = "return=representation" }
+    $rowObj = if ($inserted -is [System.Array]) { $inserted[0] } else { $inserted }
+    $normalized = Normalize-DbRow $rowObj
 
     return [ordered]@{
-        ok                     = $true
-        gravado_google_sheets  = $savedToSheets
-        pendente_sincronizacao = (-not $savedToSheets)
-        erro_apps_script       = $sheetsError
-        aba                    = $targetAba
-        spreadsheet_url        = $cfg.spreadsheetUrl
-        mensagem               = if ($savedToSheets) { "Agendamento gravado diretamente na planilha Google Sheets (aba $targetAba)." } else { "Agendamento registrado e aguardando sincronização na planilha Google Sheets (aba $targetAba)." }
-        agendamento            = $normalized
+        ok               = $true
+        gravado_supabase = $true
+        aba              = $targetAba
+        mensagem         = "Agendamento gravado automaticamente no Supabase (ID $($normalized.ID))."
+        agendamento      = $normalized
     }
 }
 
 function Escape-CsvCell([string]$val) {
     if ($null -eq $val) { return "" }
     $s = $val -replace "`r`n", " " -replace "`n", " " -replace "`r", " "
-    if ($s.Contains(",") -or $s.Contains('"')) {
-        return '"' + ($s -replace '"', '""') + '"'
-    }
+    if ($s.Contains(",") -or $s.Contains('"')) { return '"' + ($s -replace '"', '""') + '"' }
     return $s
 }
 
 function Build-ExportCsvBytes($snap) {
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine("Aba,Data,Horário,Responsável / Grupo,Serviço,Pagantes (Pax),Reembarque,Status,Observações")
+    [void]$sb.AppendLine("ID,Aba,Data,Horário,Responsável / Grupo,Serviço,Pagantes (Pax),Crianças,Cortesias,Reembarque,Status,Observações")
     foreach ($r in $snap.agendamentos) {
         $cols = @(
+            (Escape-CsvCell $r.ID),
             (Escape-CsvCell $r.Aba),
             (Escape-CsvCell $r.Data),
             (Escape-CsvCell $r.Horario),
             (Escape-CsvCell $r.Responsavel_Grupo),
             (Escape-CsvCell $r.Servico),
             (Escape-CsvCell $r.Pagantes_Pax),
+            (Escape-CsvCell ([string]$r.Criancas)),
+            (Escape-CsvCell ([string]$r.Cortesias)),
             (Escape-CsvCell $r.Reembarque),
             (Escape-CsvCell $r.Status),
             (Escape-CsvCell $r.Observacoes)
@@ -936,7 +675,7 @@ function Parse-QueryString([string]$query) {
     return $map
 }
 
-$cfgBoot = Load-SheetsConfig
+$cfgBoot = Load-SupabaseConfig
 $listener = New-Object System.Net.HttpListener
 $prefix = "http://localhost:$Port/"
 $listener.Prefixes.Add($prefix)
@@ -945,8 +684,8 @@ $listener.Start()
 Write-Host "==================================================================" -ForegroundColor Green
 Write-Host " Restaurante Rancho do Tio Le - WhatsApp Atendimento IA" -ForegroundColor Yellow
 Write-Host " Servidor ativo em: $prefix" -ForegroundColor Cyan
-Write-Host " Google Sheets ID:  $($cfgBoot.spreadsheetId)" -ForegroundColor White
-Write-Host " Planilha URL:      $($cfgBoot.spreadsheetUrl)" -ForegroundColor White
+Write-Host " Supabase URL:      $($cfgBoot.supabaseUrl)" -ForegroundColor White
+Write-Host " Tabela:            public.$($cfgBoot.tableName)" -ForegroundColor White
 Write-Host " Pressione Ctrl+C para encerrar." -ForegroundColor Gray
 Write-Host "==================================================================" -ForegroundColor Green
 
@@ -956,31 +695,29 @@ try {
         $req = $context.Request
         $res = $context.Response
         $path = [System.Uri]::UnescapeDataString($req.Url.AbsolutePath)
+        $headerKey = $req.Headers["x-supabase-key"]
 
         try {
             if ($path -eq "/api/agendamentos" -and $req.HttpMethod -eq "GET") {
                 $q = Parse-QueryString $req.Url.Query
-                $force = ($q.ContainsKey("refresh") -and $q["refresh"] -eq "1")
-                $snap = Fetch-GoogleSheetsSnapshot $force
+                $snap = Fetch-SupabaseSnapshot $headerKey
 
                 if ($q.ContainsKey("aba") -or $q.ContainsKey("data") -or $q.ContainsKey("q")) {
                     $abaF = if ($q.ContainsKey("aba")) { $q["aba"] } else { "" }
                     $dataF = if ($q.ContainsKey("data")) { $q["data"] } else { "" }
                     $qF = if ($q.ContainsKey("q")) { $q["q"] } else { "" }
-                    $filtered = Search-Bookings $qF $dataF $abaF $false
+                    $filtered = Search-Bookings $qF $dataF $abaF $headerKey
                     Send-JsonResponse $res ([ordered]@{
-                        ok                     = $true
-                        fonte                  = $snap.fonte
-                        spreadsheet_id         = $snap.spreadsheet_id
-                        spreadsheet_url        = $snap.spreadsheet_url
-                        spreadsheet_title      = $snap.spreadsheet_title
-                        apps_script_configured = $snap.apps_script_configured
-                        synced_at              = $snap.synced_at
-                        capacidade_total       = $snap.capacidade_total
-                        abas                   = $snap.abas
-                        total_registros        = $filtered.total_encontrado
-                        pendentes_locais       = $snap.pendentes_locais
-                        agendamentos           = $filtered.agendamentos
+                        ok               = $true
+                        fonte            = "supabase"
+                        project_ref      = $snap.project_ref
+                        supabase_url     = $snap.supabase_url
+                        dashboard_url    = $snap.dashboard_url
+                        synced_at        = $snap.synced_at
+                        capacidade_total = $snap.capacidade_total
+                        abas             = $snap.abas
+                        total_registros  = $filtered.total_encontrado
+                        agendamentos     = $filtered.agendamentos
                     }) 200
                 } else {
                     Send-JsonResponse $res $snap 200
@@ -991,7 +728,7 @@ try {
                 $body = $reader.ReadToEnd()
                 $reader.Close()
                 $payload = $body | ConvertFrom-Json
-                $saved = Register-Booking $payload
+                $saved = Register-Booking $payload $headerKey
                 Send-JsonResponse $res $saved 201
             }
             elseif ($path -eq "/api/disponibilidade" -and $req.HttpMethod -eq "GET") {
@@ -1000,8 +737,7 @@ try {
                 if ($q.ContainsKey("pessoas")) { [void][int]::TryParse($q["pessoas"], [ref]$pessoas) }
                 $dataParam = if ($q.ContainsKey("data")) { $q["data"] } else { "" }
                 $horaParam = if ($q.ContainsKey("horario")) { $q["horario"] } else { "" }
-                $force = ($q.ContainsKey("refresh") -and $q["refresh"] -eq "1")
-                $avail = Check-Availability $dataParam $horaParam $pessoas $force
+                $avail = Check-Availability $dataParam $horaParam $pessoas $headerKey
                 Send-JsonResponse $res $avail 200
             }
             elseif ($path -eq "/api/consultar" -and $req.HttpMethod -eq "GET") {
@@ -1009,18 +745,18 @@ try {
                 $qParam = if ($q.ContainsKey("q")) { $q["q"] } else { "" }
                 $dataParam = if ($q.ContainsKey("data")) { $q["data"] } else { "" }
                 $abaParam = if ($q.ContainsKey("aba")) { $q["aba"] } else { "" }
-                $force = ($q.ContainsKey("refresh") -and $q["refresh"] -eq "1")
-                $resSearch = Search-Bookings $qParam $dataParam $abaParam $force
+                $resSearch = Search-Bookings $qParam $dataParam $abaParam $headerKey
                 Send-JsonResponse $res $resSearch 200
             }
             elseif ($path -eq "/api/config" -and $req.HttpMethod -eq "GET") {
-                $cfgNow = Load-SheetsConfig
+                $cfgNow = Load-SupabaseConfig
                 Send-JsonResponse $res ([ordered]@{
-                    ok               = $true
-                    spreadsheetId    = $cfgNow.spreadsheetId
-                    spreadsheetUrl   = $cfgNow.spreadsheetUrl
-                    spreadsheetTitle = $cfgNow.spreadsheetTitle
-                    appsScriptUrl    = $cfgNow.appsScriptUrl
+                    ok             = $true
+                    projectRef     = $cfgNow.projectRef
+                    supabaseUrl    = $cfgNow.supabaseUrl
+                    publishableKey = $cfgNow.publishableKey
+                    tableName      = $cfgNow.tableName
+                    dashboardUrl   = $cfgNow.dashboardUrl
                 }) 200
             }
             elseif ($path -eq "/api/config" -and $req.HttpMethod -eq "POST") {
@@ -1028,17 +764,16 @@ try {
                 $body = $reader.ReadToEnd()
                 $reader.Close()
                 $payload = $body | ConvertFrom-Json
-                $updated = Save-AppsScriptUrl ([string]$payload.appsScriptUrl)
-                $script:SheetsCache = $null
+                $updated = Save-PublishableKey ([string]$payload.publishableKey)
                 Send-JsonResponse $res ([ordered]@{
-                    ok            = $true
-                    appsScriptUrl = $updated.appsScriptUrl
+                    ok             = $true
+                    publishableKey = $updated.publishableKey
                 }) 200
             }
             elseif ($path -eq "/api/csv" -and $req.HttpMethod -eq "GET") {
-                $snap = Fetch-GoogleSheetsSnapshot $true
+                $snap = Fetch-SupabaseSnapshot $headerKey
                 $bytes = Build-ExportCsvBytes $snap
-                $downloadName = "Agendamentos Rancho do Tio Le (Google Sheets).csv"
+                $downloadName = "Agendamentos Rancho do Tio Le (Supabase).csv"
                 $encodedName = [System.Uri]::EscapeDataString($downloadName)
                 $res.StatusCode = 200
                 $res.ContentType = "text/csv; charset=utf-8"
@@ -1063,7 +798,7 @@ try {
                     ".css"  { "text/css; charset=utf-8" }
                     ".js"   { "application/javascript; charset=utf-8" }
                     ".json" { "application/json; charset=utf-8" }
-                    ".gs"   { "text/plain; charset=utf-8" }
+                    ".sql"  { "text/plain; charset=utf-8" }
                     ".jfif" { "image/jpeg" }
                     ".jpg"  { "image/jpeg" }
                     ".jpeg" { "image/jpeg" }
